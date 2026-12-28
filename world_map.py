@@ -2,11 +2,7 @@
 import heapq
 import math
 import random
-import time
 from collections import deque
-from operator import attrgetter
-
-_PROP_SORT_KEY = attrgetter("sort_y", "x")
 
 import pygame
 
@@ -219,6 +215,85 @@ class WorldMap:
             self._build_citadel_expansion()
             self._rebuild_colliders()
         self._finish_grid()
+        # --- Enrich Whispering Forest canopy density & grass meadow depth ---
+        T = TILE
+        g = self.grid
+        add = self._add_prop
+        wf_rng = random.Random(20261228)
+        poi_pts = [(p.x / T, p.y / T) for p in self.pois]
+        imp_pts = []
+        for lst in (self.npc_spawns, self.waystones, self.campfires, self.shrines, self.chests):
+            for sp in lst:
+                imp_pts.append((sp["tx"], sp["ty"]))
+        for sp in self.boss_spawns.values():
+            imp_pts.append((sp["tx"], sp["ty"]))
+        imp_pts.append((self.player_start[0] / T, self.player_start[1] / T))
+        gate_rects = [g_["rect"].inflate(2 * T, 2 * T) for g_ in self.gates]
+
+        def _clear_for_flora(tx, ty, min_imp=3.0):
+            if not (1 <= tx < self.map_w - 1 and 1 <= ty < self.map_h - 1):
+                return False
+            if (tx, ty) in self._reserved or (tx, ty) in self._wall_cells:
+                return False
+            if g[ty][tx] in (T_DEEP, T_WATER, T_SHALLOW, T_ROAD, T_STONE, T_STONE_MOSS, T_STONE_CRACK, T_WOOD, T_VOID, T_CAVE, T_CRYSTAL):
+                return False
+            pt_r = pygame.Rect(tx * T, ty * T, T, T)
+            for gr in gate_rects:
+                if gr.colliderect(pt_r):
+                    return False
+            for px_, py_ in poi_pts:
+                if (px_ - (tx + 0.5)) ** 2 + (py_ - (ty + 0.5)) ** 2 < 2.8 * 2.8:
+                    return False
+            for ix_, iy_ in imp_pts:
+                if (ix_ - (tx + 0.5)) ** 2 + (iy_ - (ty + 0.5)) ** 2 < min_imp * min_imp:
+                    return False
+            return True
+
+        existing_cells = set()
+        for p_ in self.props:
+            existing_cells.add((int(p_.x // T), int(p_.y // T)))
+
+        wf_tree_pool = ("tree_pine", "tree_oak", "tree_willow", "tree_dead", "giant_oak", "giant_willow", "giant_dead")
+        wf_under_pool = ("bush", "fern", "rock", "log")
+        for ty in range(2, self.map_h - 2):
+            row_z = self.zone_grid[ty]
+            for tx in range(2, self.map_w - 2):
+                if row_z[tx] != Z_FOREST:
+                    continue
+                if (tx, ty) in existing_cells or not _clear_for_flora(tx, ty, min_imp=3.2):
+                    continue
+                if g[ty][tx] in (T_FOREST, T_GRASS_D, T_GRASS, T_DIRT):
+                    has_adj = any((tx + ox_, ty + oy_) in existing_cells for ox_, oy_ in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                    roll = wf_rng.random()
+                    if roll < (0.14 if has_adj else 0.28):
+                        add(wf_rng.choice(wf_tree_pool), tx + 0.25 + wf_rng.random() * 0.5, ty + 0.55 + wf_rng.random() * 0.4)
+                        existing_cells.add((tx, ty))
+                    elif roll < 0.44:
+                        add(wf_rng.choice(wf_under_pool), tx + 0.2 + wf_rng.random() * 0.6, ty + 0.35 + wf_rng.random() * 0.55)
+                        existing_cells.add((tx, ty))
+
+        grass_under_pool = ("fern", "bush", "fern", "bush", "rock")
+        for ty in range(2, self.map_h - 2):
+            for tx in range(2, self.map_w - 2):
+                if g[ty][tx] not in (T_GRASS, T_GRASS_D):
+                    continue
+                if self.zone_grid[ty][tx] in (Z_FOREST, Z_COURTYARD, Z_SANCTUARY):
+                    continue
+                if (tx, ty) in existing_cells or not _clear_for_flora(tx, ty, min_imp=3.5):
+                    continue
+                near_water = any(
+                    0 <= ty + dy < self.map_h and 0 <= tx + dx < self.map_w and g[ty + dy][tx + dx] in (T_WATER, T_SHALLOW)
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                )
+                roll = wf_rng.random()
+                if near_water and roll < 0.25:
+                    add("reeds", tx + 0.5, ty + 0.8)
+                    existing_cells.add((tx, ty))
+                elif roll < 0.085:
+                    add(wf_rng.choice(grass_under_pool), tx + 0.25 + wf_rng.random() * 0.5, ty + 0.45 + wf_rng.random() * 0.45)
+                    existing_cells.add((tx, ty))
+
+
         self._validate_reachability()
         self.canopy_props = [p for p in self.props if p.canopy and not p.removed]
         if self._defer_bake:
@@ -423,7 +498,7 @@ class WorldMap:
             set_wall(tx, 26)
 
         # Region 1 upper river continuation (separates Region 1 from Region 3)
-        for ty in range(27, 54):
+        for ty in range(26, 54):
             for tx in range(46, 52):
                 if 37 <= ty <= 41:
                     continue  # East stone bridge stays solid walkable stone!
@@ -483,55 +558,34 @@ class WorldMap:
                 if _h("hg-mix", tx, ty) % 100 < 35:
                     g[ty][tx] = T_GRASS
         # Northern continuation of Silverrun River aligned 1:1 with Highland (tx 42..47, ty 0..23)
-        for ty in range(0, 24):
-            for tx in range(42, 48):
+        # with a smooth diagonal bend across ty 24..26 into the main channel (tx 46..51, ty 27+)
+        for ty in range(0, 27):
+            x_off = 0 if ty <= 23 else (ty - 23)  # 24:+1, 25:+2, 26:+3 -> joins 46..51 at ty=27
+            rx0 = 42 + x_off
+            rx1 = rx0 + 6
+            if ty >= 24:
+                for tx_clean in range(41, rx0):
+                    g[ty][tx_clean] = T_GRASS_D if (tx_clean + ty) % 3 else T_GRASS
+            for tx in range(rx0, rx1):
                 if 15 <= ty <= 19:
                     continue  # 5-tile stone bridge into Region 3
-                if tx in (42, 47):
+                if tx in (rx0, rx1 - 1):
                     g[ty][tx] = T_SHALLOW
-                elif tx in (43, 46):
+                elif tx in (rx0 + 1, rx1 - 2):
                     g[ty][tx] = T_WATER
                 else:
                     g[ty][tx] = T_DEEP
             if not (15 <= ty <= 19):
-                g[ty][41] = T_SAND if (ty + 1) % 4 != 0 else T_DIRT
-                g[ty][48] = T_SAND if ty % 4 != 0 else T_DIRT
+                if rx0 - 1 >= 0:
+                    g[ty][rx0 - 1] = T_SAND if (ty + 1) % 4 != 0 else T_DIRT
+                if rx1 < self.map_w:
+                    g[ty][rx1] = T_SAND if ty % 4 != 0 else T_DIRT
                 if ty % 2 == 0:
-                    add("river_current", 44.5, ty + 0.5, variant=0)
-                    add("river_current", 45.5, ty + 1.0, variant=0)
+                    add("river_current", rx0 + 2.5, ty + 0.5, variant=0)
+                    add("river_current", rx0 + 3.5, ty + 1.0, variant=0)
                 if ty % 3 == 0:
-                    add("river_current", 43.5, ty + 0.8, variant=1)
-                    add("river_current", 46.5, ty + 0.4, variant=1)
-        # Smooth 3-row diagonal bend (y=24..26): shifts +1 tile East per row from tx 42..47 -> 46..51
-        for ty in range(24, 27):
-            rx = 42 + (ty - 23)
-            for tx in range(rx, rx + 6):
-                if tx in (rx, rx + 5):
-                    g[ty][tx] = T_SHALLOW
-                elif tx in (rx + 1, rx + 4):
-                    g[ty][tx] = T_WATER
-                else:
-                    g[ty][tx] = T_DEEP
-            g[ty][rx - 1] = T_SAND if (ty + 1) % 4 != 0 else T_DIRT
-            g[ty][rx + 6] = T_SAND if ty % 4 != 0 else T_DIRT
-            if ty % 2 == 0:
-                add("river_current", rx + 2.5, ty + 0.5, variant=0)
-                add("river_current", rx + 3.5, ty + 1.0, variant=0)
-            if ty % 3 == 0:
-                add("river_current", rx + 1.5, ty + 0.8, variant=1)
-                add("river_current", rx + 4.5, ty + 0.4, variant=1)
-        # Q17: Light shoreline dressing (reeds, small rocks, bushes) along realigned Silverrun sand banks (y=20..35)
-        for kind, fx, fy, var in (
-            ("reeds", 41.4, 21.3, 0), ("rock", 48.6, 21.7, 1), ("bush", 41.2, 23.2, 0),
-            ("reeds", 48.7, 23.6, 1), ("reeds", 42.3, 24.7, 2), ("bush", 49.6, 25.1, 1),
-            ("rock", 43.3, 25.8, 0), ("reeds", 50.6, 26.4, 0),
-            ("reeds", 45.3, 28.4, 1), ("rock", 52.6, 29.2, 2), ("bush", 45.2, 30.8, 0),
-            ("reeds", 52.5, 31.6, 2), ("reeds", 45.4, 33.2, 0), ("rock", 52.7, 34.4, 1),
-            ("bush", 45.3, 35.1, 1),
-        ):
-            tx_i, ty_i = int(fx), int(fy)
-            if 0 <= ty_i < self.map_h and 0 <= tx_i < self.map_w and g[ty_i][tx_i] not in (T_DEEP, T_WATER, T_VOID):
-                safe_prop(kind, fx, fy, variant=var)
+                    add("river_current", rx0 + 1.5, ty + 0.8, variant=1)
+                    add("river_current", rx0 + 4.5, ty + 0.4, variant=1)
         # Winding riverbank road with stone staircases climbing toward Highland border
         for ty in range(4, 27):
             for tx in range(31, 36):
@@ -563,7 +617,7 @@ class WorldMap:
         for ty in range(2, 27):
             g[ty][20] = T_VOID
             set_wall(21, ty)
-        for ty in range(2, 25):
+        for ty in range(2, 27):
             if not (15 <= ty <= 19):
                 set_wall(49, ty)
 
@@ -663,9 +717,10 @@ class WorldMap:
         self._reserve(51, 36, 58, 42)
         self._reserve(51, 14, 65, 22)
 
-        # Multi-tier outer walls (seal south wall tx=52..86 including 72..77 so player cannot hit T_VOID)
+        # Multi-tier outer walls (seal the southern edge above void cliff at ty=51..52)
         for tx in range(52, 87):
-            set_wall(tx, 50)
+            if not (96 <= tx <= 101):
+                set_wall(tx, 50)
         for tx in range(78, 117):
             set_wall(tx, 12)
         for ty in range(32, 51):
@@ -1470,56 +1525,45 @@ class WorldMap:
         self.wall_colliders = []
         self.collider_cells = {}
         self._collider_src = []
-        ruin_rects = []
+        raw_wall_tiles = {}
         for idx, p in enumerate(self.props):
             if p.removed:
                 continue
             is_wall = p.kind in self._WALL_PROP_KINDS
-            if p.kind == "ruin_wall":
-                for r in self._prop_solid_rects(p.kind, p.x, p.y):
-                    rr = pygame.Rect(int(r.x), int(r.y), int(r.w), int(r.h))
-                    if rr.w > 0 and rr.h > 0:
-                        ruin_rects.append(rr)
-                continue
             for r in self._prop_solid_rects(p.kind, p.x, p.y):
-                added = self._add_collider(r, ("prop", idx))
-                if added is not None and is_wall:
-                    self.wall_colliders.append(added)
-        if ruin_rects:
-            # 1) Merge contiguous ruin_wall rects horizontally (priority)
-            by_row = {}
-            for r in ruin_rects:
-                by_row.setdefault((r.top, r.height), []).append(r)
-            horiz_merged = []
-            for key, rects in by_row.items():
-                rects.sort(key=lambda a: a.left)
-                cur = rects[0].copy()
-                for nxt in rects[1:]:
-                    if nxt.left <= cur.right:
-                        if nxt.right > cur.right:
-                            cur.width = nxt.right - cur.left
-                    else:
-                        horiz_merged.append(cur)
-                        cur = nxt.copy()
-                horiz_merged.append(cur)
-            # 2) Merge contiguous strips vertically
-            by_col = {}
-            for r in horiz_merged:
-                by_col.setdefault((r.left, r.width), []).append(r)
-            final_ruin = []
-            for key, rects in by_col.items():
-                rects.sort(key=lambda a: a.top)
-                cur = rects[0].copy()
-                for nxt in rects[1:]:
-                    if nxt.top <= cur.bottom:
-                        if nxt.bottom > cur.bottom:
-                            cur.height = nxt.bottom - cur.top
-                    else:
-                        final_ruin.append(cur)
-                        cur = nxt.copy()
-                final_ruin.append(cur)
-            for r in final_ruin:
-                added = self._add_collider(r, ("ruin_wall_merged",))
+                if is_wall and p.kind == "ruin_wall" and r.w == TILE and r.h == TILE and (r.x % TILE == 0) and (r.y % TILE == 0):
+                    raw_wall_tiles[(r.x // TILE, r.y // TILE)] = idx
+                else:
+                    added = self._add_collider(r, ("prop", idx))
+                    if added is not None and is_wall:
+                        self.wall_colliders.append(added)
+        if raw_wall_tiles:
+            used_wt = set()
+            # Merge contiguous horizontal runs into solid wall blocks
+            for (tx, ty) in sorted(raw_wall_tiles.keys(), key=lambda q: (q[1], q[0])):
+                if (tx, ty) in used_wt:
+                    continue
+                rx = tx
+                while (rx + 1, ty) in raw_wall_tiles and (rx + 1, ty) not in used_wt:
+                    rx += 1
+                if rx > tx:
+                    for xk in range(tx, rx + 1):
+                        used_wt.add((xk, ty))
+                    block = pygame.Rect(tx * TILE, ty * TILE, (rx - tx + 1) * TILE, TILE)
+                    added = self._add_collider(block, ("prop", raw_wall_tiles[(tx, ty)]))
+                    if added is not None:
+                        self.wall_colliders.append(added)
+            # Merge remaining vertical runs into solid wall blocks
+            for (tx, ty) in sorted(raw_wall_tiles.keys(), key=lambda q: (q[0], q[1])):
+                if (tx, ty) in used_wt:
+                    continue
+                ry = ty
+                while (tx, ry + 1) in raw_wall_tiles and (tx, ry + 1) not in used_wt:
+                    ry += 1
+                for yk in range(ty, ry + 1):
+                    used_wt.add((tx, yk))
+                block = pygame.Rect(tx * TILE, ty * TILE, TILE, (ry - ty + 1) * TILE)
+                added = self._add_collider(block, ("prop", raw_wall_tiles[(tx, ty)]))
                 if added is not None:
                     self.wall_colliders.append(added)
         for kind, tx, ty in self._inter_specs:
@@ -2394,87 +2438,6 @@ class WorldMap:
                             add("crystal_big", px_, py_, light=LIGHT_CRYSTAL, scatter=True)
                     continue
 
-        # Q13: Whispering Forest (Z_FOREST) dense multi-layer pass (fixed seed, avoids paths/POIs/spawns/chests/walls/gates)
-        rng_f = random.Random(20260313)
-        forest_crit = [(self.player_start[0] / TILE, self.player_start[1] / TILE)]
-        for sp in self.npc_spawns + self.enemy_spawns + list(self.boss_spawns.values()):
-            forest_crit.append((sp["tx"], sp["ty"]))
-        for lst in (self.waystones, self.campfires, self.shrines, self.chests):
-            for sp in lst:
-                forest_crit.append((sp["tx"], sp["ty"]))
-        for poi in self.pois:
-            forest_crit.append((poi.x / TILE, poi.y / TILE))
-        for gate in self.gates:
-            try:
-                gx, gy = gate.rect.centerx / TILE, gate.rect.centery / TILE
-                forest_crit.append((gx, gy))
-            except Exception:
-                pass
-        crit_r2 = 2.4 * 2.4
-        walls = self._wall_cells
-        for ty in range(2, 88):
-            row = self.grid[ty]
-            for tx in range(2, 118):
-                if row[tx] not in (T_GRASS, T_GRASS_D, T_FOREST):
-                    continue
-                if self._zone_of(tx, ty) != Z_FOREST:
-                    continue
-                if (tx, ty) in base_block or (tx, ty) in walls or (tx, ty) in self.prop_cells:
-                    continue
-                px_ = tx + 0.5 + rng_f.uniform(-0.26, 0.26)
-                py_ = ty + 0.86 + rng_f.uniform(-0.10, 0.10)
-                if any((px_ - cx) ** 2 + (py_ - cy) ** 2 < crit_r2 for cx, cy in forest_crit):
-                    continue
-                roll_f = rng_f.random()
-                deep = (tx < 26 or ty > 54 or row[tx] == T_FOREST)
-                if roll_f < (0.34 if deep else 0.22):
-                    if deep and rng_f.random() < 0.36:
-                        gk = rng_f.choice(("giant_oak", "giant_willow", "giant_dead"))
-                        if self._try_solid(tx, ty, px_, py_, res2, spacing=1.85):
-                            add(gk, px_, py_, variant=rng_f.randrange(3), scatter=True)
-                    else:
-                        tk = rng_f.choice(("tree_oak", "tree_oak", "tree_pine", "tree_willow", "tree_dead"))
-                        if self._try_solid(tx, ty, px_, py_, res2, spacing=1.45):
-                            add(tk, px_, py_, variant=rng_f.randrange(3), scatter=True)
-                elif roll_f < (0.50 if deep else 0.36):
-                    add("bush" if rng_f.random() < 0.52 else "fern", px_, py_, variant=rng_f.randrange(3), scatter=True)
-                elif roll_f < (0.56 if deep else 0.41):
-                    pk = "log" if rng_f.random() < 0.45 else "rock"
-                    if self._try_solid(tx, ty, px_, py_, res2, spacing=1.45):
-                        add(pk, px_, py_, variant=rng_f.randrange(3), scatter=True)
-
-        # Q14: Empty T_GRASS / T_GRASS_D ground scatter (~8.5%, skip Courtyard/Sanctuary) + shoreline reeds
-        for ty in range(2, 88):
-            row = self.grid[ty]
-            for tx in range(2, 118):
-                kind = row[tx]
-                if kind not in (T_GRASS, T_GRASS_D, T_SAND, T_FOREST):
-                    continue
-                z = self._zone_of(tx, ty)
-                if z in (Z_COURTYARD, Z_SANCTUARY):
-                    continue
-                if (tx, ty) in base_block or (tx, ty) in walls or (tx, ty) in self.prop_cells:
-                    continue
-                r = _rng("q14_detail", tx, ty)
-                px_ = tx + 0.5 + r.uniform(-0.24, 0.24)
-                py_ = ty + 0.86 + r.uniform(-0.08, 0.08)
-                adj_water = False
-                for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                    nx, ny = tx + ox, ty + oy
-                    if 0 <= nx < self.map_w and 0 <= ny < self.map_h and self.grid[ny][nx] in (T_WATER, T_SHALLOW):
-                        adj_water = True
-                        break
-                if adj_water and r.random() < 0.24:
-                    add("reeds", px_, py_, variant=_h("rd2", tx, ty) % 3, scatter=True)
-                elif kind in (T_GRASS, T_GRASS_D) and r.random() < 0.085:
-                    pick = r.random()
-                    if pick < 0.46:
-                        add("fern", px_, py_, variant=_h("fv2", tx, ty) % 3, scatter=True)
-                    elif pick < 0.80:
-                        add("bush", px_, py_, variant=_h("bv2", tx, ty) % 3, scatter=True)
-                    elif self._try_solid(tx, ty, px_, py_, res2, spacing=1.5):
-                        add("rock", px_, py_, variant=_h("rk2", tx, ty) % 3, scatter=True)
-
     # ------------------------------------------------------------------ reachability validation
     def _flood_reachable(self, start, extra_blocked=None):
         """BFS over non-blocked tiles; returns the set of reachable (tx, ty) cells."""
@@ -2626,7 +2589,7 @@ class WorldMap:
     def prepare_bake_queue(self):
         ccols = (self.map_w + CHUNK_TILES - 1) // CHUNK_TILES
         crows = (self.map_h + CHUNK_TILES - 1) // CHUNK_TILES
-        self._bake_queue = deque((cx, cy) for cy in range(crows) for cx in range(ccols))
+        self._bake_queue = [(cx, cy) for cy in range(crows) for cx in range(ccols)]
         self._bake_total = len(self._bake_queue)
 
     def finalize_prop_sizes_batch(self, max_items=32, budget_ms=10.0):
@@ -2694,14 +2657,14 @@ class WorldMap:
         q = getattr(self, "_bake_queue", None)
         if not q:
             return True
-        t0 = time.perf_counter()
+        import time as _time
+        t0 = _time.perf_counter()
         count = 0
-        pop_fn = q.popleft if isinstance(q, deque) else (lambda: q.pop(0))
         while q and count < max_chunks:
-            cx, cy = pop_fn()
+            cx, cy = q.pop(0)
             self._bake_one_chunk(cx, cy)
             count += 1
-            if (time.perf_counter() - t0) * 1000.0 >= budget_ms:
+            if (_time.perf_counter() - t0) * 1000.0 >= budget_ms:
                 break
         return len(q) == 0
 
@@ -2942,91 +2905,15 @@ class WorldMap:
 
     # ------------------------------------------------------------------ rendering helpers
     def visible_props(self, cam_rect, sort=True):
-        # Each prop index lives in exactly one cell of prop_cells, so no dedup set is needed.
         x0 = max(0, (cam_rect.left - 220) // TILE)
         x1 = min(self.map_w - 1, (cam_rect.right + 220) // TILE)
         y0 = max(0, (cam_rect.top - 200) // TILE)
         y1 = min(self.map_h - 1, (cam_rect.bottom + 24) // TILE)
         view = cam_rect.inflate(260, 260)
-        out = []
-        append = out.append
-        cells_get = self.prop_cells.get
-        props = self.props
-        for ty in range(y0, y1 + 1):
-            for tx in range(x0, x1 + 1):
-                ids = cells_get((tx, ty))
-                if not ids:
-                    continue
-                for i in ids:
-                    p = props[i]
-                    if not p.removed and p.rect.colliderect(view):
-                        append(p)
-        if sort:
-            out.sort(key=_PROP_SORT_KEY)
-        return out
-
-    def update_canopy_fade(self, px, py, dt):
-        """Smoothly fade tree canopies / ruin arches that hide the player (target ~45% alpha).
-
-        Optimized via spatial lookup in `prop_cells` plus an active `_faded_canopy` set so
-        denser forests (e.g. giant_* and tree_*) stay fast with identical natural fade alpha.
-        """
-        step = min(1.0, max(0.0, float(dt)) * 9.0)
-        faded = getattr(self, "_faded_canopy", None)
-        if faded is None:
-            faded = set()
-            self._faded_canopy = faded
-        active_now = set()
-        if px is not None:
-            box = pygame.Rect(int(px) - 13, int(py) - 46, 26, 44)
-            x0 = max(0, (int(px) - 180) // TILE)
-            x1 = min(self.map_w - 1, (int(px) + 180) // TILE)
-            y0 = max(0, (int(py) - 16) // TILE)
-            y1 = min(self.map_h - 1, (int(py) + 220) // TILE)
-            cells = self.prop_cells
-            props = self.props
-            seen = set()
-            for ty in range(y0, y1 + 1):
-                for tx in range(x0, x1 + 1):
-                    ids = cells.get((tx, ty))
-                    if not ids:
-                        continue
-                    for i in ids:
-                        if i in seen:
-                            continue
-                        seen.add(i)
-                        pr = props[i]
-                        if pr.removed or not pr.canopy or py > pr.foot_y + 6.0:
-                            continue
-                        for cr in pr.canopy:
-                            if cr.colliderect(box):
-                                active_now.add(pr)
-                                break
-        to_update = faded | active_now
-        next_faded = set()
-        for pr in to_update:
-            target = 1.0 if pr in active_now else 0.0
-            pr.fade_target = target
-            diff = target - pr.fade
-            if abs(diff) <= 0.012 or step >= 1.0:
-                pr.fade = target
-            else:
-                pr.fade += diff * step
-            if pr.fade > 0.001 or target > 0.0:
-                next_faded.add(pr)
-        self._faded_canopy = next_faded
-        return
-
-    def pick_canopy_props(self, view):
-        """Canopy props whose sprite rect touches the camera view (for volumetric sun shafts)."""
-        x0 = max(0, (view.left - 220) // TILE)
-        x1 = min(self.map_w - 1, (view.right + 220) // TILE)
-        y0 = max(0, (view.top - 40) // TILE)
-        y1 = min(self.map_h - 1, (view.bottom + 240) // TILE)
-        cells = self.prop_cells
-        props = self.props
         seen = set()
         out = []
+        cells = self.prop_cells
+        props = self.props
         for ty in range(y0, y1 + 1):
             for tx in range(x0, x1 + 1):
                 ids = cells.get((tx, ty))
@@ -3036,9 +2923,46 @@ class WorldMap:
                     if i in seen:
                         continue
                     seen.add(i)
-                    pr = props[i]
-                    if not pr.removed and pr.canopy and pr.rect.colliderect(view):
-                        out.append(pr)
+                    p = props[i]
+                    if not p.removed and p.rect.colliderect(view):
+                        out.append(p)
+        if sort:
+            out.sort(key=lambda p: (p.sort_y, p.x))
+        return out
+
+    def update_canopy_fade(self, px, py, dt):
+        """Smoothly fade tree canopies / ruin arches that hide the player (target ~45% alpha).
+
+        A prop fades while the player's body box overlaps its cached canopy rect and
+        the player's feet sit above (behind) the prop's ground anchor.  px=None fades
+        everything back out.  No allocations: only per-prop float state changes.
+        """
+        step = min(1.0, max(0.0, float(dt)) * 9.0)
+        if px is not None:
+            box = pygame.Rect(int(px) - 13, int(py) - 46, 26, 44)
+        else:
+            box = None
+        for pr in self.canopy_props:
+            target = 0.0
+            if box is not None and py <= pr.foot_y + 6.0:
+                for cr in pr.canopy:
+                    if cr.colliderect(box):
+                        target = 1.0
+                        break
+            pr.fade_target = target
+            diff = target - pr.fade
+            if abs(diff) <= 0.012 or step >= 1.0:
+                pr.fade = target
+            else:
+                pr.fade += diff * step
+        return
+
+    def pick_canopy_props(self, view):
+        """Canopy props whose sprite rect touches the camera view (for volumetric sun shafts)."""
+        out = []
+        for pr in self.canopy_props:
+            if pr.rect.colliderect(view):
+                out.append(pr)
         return out
 
     def draw_ground(self, target, cam_x, cam_y):

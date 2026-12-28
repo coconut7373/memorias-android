@@ -3762,29 +3762,30 @@ class LoadingScreen:
         self._flame_t += dt
         self._entry_t += dt
 
-        # Spawn rising embers/sparks from the bonfire sword
-        rng = self._get_rng()
-        self._spark_acc += dt
-        while self._spark_acc >= 0.095:
-            self._spark_acc -= 0.095
-            self._sparks.append([
-                rng.uniform(-9.0, 9.0),      # dx from bonfire center
-                rng.uniform(-6.0, 0.0),      # dy from ash mound
-                rng.uniform(-10.0, 10.0),    # vx
-                rng.uniform(-34.0, -18.0),   # vy
-                rng.uniform(0.65, 1.35),     # max life
-                0.0,                         # age
-                1 if rng.random() < 0.55 else 2,  # pixel size
-            ])
-        alive = []
-        for sp in self._sparks:
-            sp[5] += dt
-            if sp[5] < sp[4]:
-                sp[0] += sp[2] * dt + math.sin(self._flame_t * 4.0 + sp[4] * 7.0) * 6.0 * dt
-                sp[1] += sp[3] * dt
-                sp[2] *= (1.0 - 1.2 * dt)
-                alive.append(sp)
-        self._sparks = alive[-24:]
+        if not ("ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ):
+            # Spawn rising embers/sparks from the bonfire sword
+            rng = self._get_rng()
+            self._spark_acc += dt
+            while self._spark_acc >= 0.095:
+                self._spark_acc -= 0.095
+                self._sparks.append([
+                    rng.uniform(-9.0, 9.0),      # dx from bonfire center
+                    rng.uniform(-6.0, 0.0),      # dy from ash mound
+                    rng.uniform(-10.0, 10.0),    # vx
+                    rng.uniform(-34.0, -18.0),   # vy
+                    rng.uniform(0.65, 1.35),     # max life
+                    0.0,                         # age
+                    1 if rng.random() < 0.55 else 2,  # pixel size
+                ])
+            alive = []
+            for sp in self._sparks:
+                sp[5] += dt
+                if sp[5] < sp[4]:
+                    sp[0] += sp[2] * dt + math.sin(self._flame_t * 4.0 + sp[4] * 7.0) * 6.0 * dt
+                    sp[1] += sp[3] * dt
+                    sp[2] *= (1.0 - 1.2 * dt)
+                    alive.append(sp)
+            self._sparks = alive[-24:]
 
         # Timed completion vs indeterminate thread completion
         if self.indeterminate:
@@ -3899,6 +3900,32 @@ class LoadingScreen:
         if alpha_f <= 0.01:
             return
         alpha = int(255 * alpha_f)
+
+        # Lightweight direct-draw LoadingScreen on Android (avoids 2400x1080 SRCALPHA stalls)
+        if "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ:
+            surface.fill(self.BG_DEEP)
+            f_title = _get_serif_font(max(24, min(42, h // 14)), bold=True)
+            t_surf = f_title.render(self.title.upper() or "MEMORIAS", True, self.TITLE_GOLD)
+            surface.blit(t_surf, t_surf.get_rect(center=(w // 2, h // 2 - 28)))
+            if self.subtitle:
+                f_sub = _get_serif_font(max(13, min(18, h // 40)), italic=True)
+                s_surf = f_sub.render(self.subtitle, True, self.SILVER)
+                surface.blit(s_surf, s_surf.get_rect(center=(w // 2, h // 2 + 6)))
+            bar_w = max(200, min(520, int(w * 0.52)))
+            bar_h = max(8, min(12, h // 72))
+            bx = (w - bar_w) // 2
+            by = h // 2 + 38
+            pygame.draw.rect(surface, (36, 34, 30), (bx, by, bar_w, bar_h))
+            fill_w = int(bar_w * max(0.02, min(1.0, self._progress)))
+            pygame.draw.rect(surface, self.EMBER_MID, (bx, by, fill_w, bar_h))
+            pygame.draw.rect(surface, self.RULE_COL, (bx, by, bar_w, bar_h), 1)
+            pct_txt = f"{int(max(0.0, min(1.0, self._progress)) * 100)}%"
+            if self._stage:
+                pct_txt = f"{self._stage.upper()}  {pct_txt}"
+            f_pct = _get_serif_font(max(12, min(16, h // 44)), bold=False)
+            p_surf = f_pct.render(pct_txt, True, self.MUTED)
+            surface.blit(p_surf, p_surf.get_rect(center=(w // 2, by + bar_h + 18)))
+            return
 
         # Deep solemn obsidian backdrop (#050507 -> #0a0a0a bottom shelf)
         layer = pygame.Surface((w, h), pygame.SRCALPHA)

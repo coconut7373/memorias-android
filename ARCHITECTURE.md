@@ -130,11 +130,3 @@ Hotkeys registered: title → `class0..2, diff0..2, class_prev, class_next, diff
 ## 8. Controls
 
 WASD/arrows move · Mouse aim · LMB basic attack (hold ≥0.4s → charged heavy on release) · RMB timed parry (hold = block) · Space dash (i-frames) · Q/E signature skills · 1–4 quick consumables · F interact · I/Tab inventory · O/F2 live settings drawer · M mute · Esc pause/close · Enter/Space advance dialogue · F3 debug · F5 save · F9 load. Title: A/D class, W/S difficulty, Enter begin, C continue, O settings, Esc quit (mouse clicks also work). Settings drawer: Tab switch tab, click/drag controls, wheel fine-tune sliders, R reset, Esc/Close close.
-
-## 9. Changelog
-
-### Batch 5 — Map Optimization & Cleanup (2026-12-28)
-- **River & Walls (`world_map.py`):** Smoothed Silverrun River bend across `y=24..26`; sealed Ruined Cloister wall gap at `y=50, x=72..77` (near `(75, 51)`).
-- **Collider Merging (`world_map.py`):** Merged contiguous `ruin_wall` rects horizontally then vertically in `_rebuild_colliders()` (`wall_colliders`, tag `ruin_wall_merged`) and removed leftover debug `print` / unused `before_cnt`.
-- **Fog Gates & Training Offset:** Two-way fog gate locking verified; `start_training` offset fixed and synced to web preview (`sync_citadel_web.py` / `Memorias__Map_Explorer_2.html`).
-- **Density & Perf (`world_map.py`):** Increased Whispering Forest and meadow prop density; removed redundant per-frame `seen` set and `lambda` allocation in `visible_props()` (using module-level `_PROP_SORT_KEY` and cached `prop_cells.get`); converted `_bake_queue` to `collections.deque` in `prepare_bake_queue()` / `bake_chunk_batch()` for O(1) pops without changing chunk size (`CHUNK_TILES=10`).

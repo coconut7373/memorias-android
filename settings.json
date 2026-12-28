@@ -20,7 +20,7 @@
     "lighting": "basic",
     "lighting_intensity": 0.6,
     "particle_density": 0.25,
-    "resolution": "854x480",
+    "resolution": "auto",
     "scale_filter": "crisp",
     "screen_shake": 0.5,
     "screen_shake_on": true,

@@ -105,22 +105,9 @@ def _enable_windows_dpi_awareness():
 
 
 
+def _is_android():
+    return "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ
 
-def _write_android_crash(text):
-    if "ANDROID_ARGUMENT" not in os.environ and "ANDROID_PRIVATE" not in os.environ:
-        return
-    for p in (
-        os.path.join(os.environ.get("ANDROID_PRIVATE", ""), "memorias_crash.txt"),
-        "/storage/emulated/0/Download/memorias_crash.txt",
-    ):
-        try:
-            d = os.path.dirname(p)
-            if p and d and os.path.isdir(d):
-                with open(p, "a", encoding="utf-8") as fh:
-                    fh.write(text + "\n")
-                break
-        except Exception:
-            pass
 
 def _open_boot_display(pygame):
     """Open the Pygame window immediately from settings.json before heavy imports/builds."""
@@ -163,13 +150,13 @@ def _open_boot_display(pygame):
         flags = getattr(pygame, "NOFRAME", 0)
     else:
         flags = getattr(pygame, "RESIZABLE", 0)
-    if "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ:
+    if _is_android():
         flags = getattr(pygame, "FULLSCREEN", 0)
         vsync = False
         try:
             info = pygame.display.Info()
-            if info.current_w >= 640 and info.current_h >= 360:
-                w, h = info.current_w, info.current_h
+            if info.current_w >= 320 and info.current_h >= 240:
+                w, h = int(info.current_w), int(info.current_h)
         except Exception:
             pass
     disp = None
@@ -212,7 +199,9 @@ def main(argv=None):
         return 1
     # Step 1: Init SDL/Pygame and open the window IMMEDIATELY so Windows never shows a busy cursor.
     try:
-        pygame.mixer.pre_init(44100, -16, 2, 512)
+        _rate = 22050 if _is_android() else 44100
+        _buf = 1024 if _is_android() else 512
+        pygame.mixer.pre_init(_rate, -16, 2, _buf)
     except Exception:
         pass
     try:
@@ -288,9 +277,7 @@ def main(argv=None):
         print("\nMemorias closed.")
     except Exception:
         print("Memorias hit an unexpected error:")
-        tb = traceback.format_exc()
-        print(tb)
-        _write_android_crash(tb)
+        traceback.print_exc()
         return 1
     finally:
         try:

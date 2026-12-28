@@ -485,30 +485,28 @@ class Projectile:
         tx, ty = int(math.floor(nx / TILE)), int(math.floor(ny / TILE))
         hit_gate = False
         prect = pygame.Rect(int(nx - 3), int(ny - 3), 6, 6)
-        defeated = getattr(game, "defeated", set())
-        training_on = bool(getattr(game, "training_active", False))
+        alive_boss_ids = {
+            getattr(e, "id", None)
+            for e in getattr(game, "enemies", ())
+            if getattr(e, "alive", False) and getattr(e, "is_boss", False)
+        }
         for g in getattr(game, "gates", ()):
-            if getattr(g, "fog", False):
-                if getattr(g, "training", False):
-                    gate_active = training_on or bool(getattr(g, "locked", False))
-                elif getattr(g, "boss_id", None):
-                    gate_active = (not getattr(g, "opened", False)) and (
-                        (g.boss_id not in defeated) or bool(getattr(g, "locked", False))
-                    )
-                else:
-                    gate_active = (not getattr(g, "opened", True)) or bool(getattr(g, "locked", False))
-            else:
-                gate_active = not getattr(g, "opened", True)
-            if gate_active:
-                grect = g.rect.inflate(4, 4)
-                if grect.colliderect(prect) or grect.clipline((self.x, self.y), (nx, ny)):
-                    hit_gate = True
-                    break
+            is_active_fog = bool(
+                getattr(g, "fog", False)
+                and (
+                    not getattr(g, "opened", True)
+                    or getattr(g, "locked", False)
+                    or (getattr(g, "boss_id", None) in alive_boss_ids)
+                )
+            )
+            if (not getattr(g, "opened", True) or is_active_fog) and g.rect.inflate(6, 6).colliderect(prect):
+                hit_gate = True
+                break
         if not hit_gate:
-            # Block projectiles crossing awakened circular boss fog rings (both directions)
+            # Also block projectiles crossing awakened Mirewood circular boss fog rings
             for e in getattr(game, "enemies", ()):
                 if getattr(e, "alive", False) and getattr(e, "is_boss", False) and getattr(e, "arena_lock", False):
-                    if getattr(e, "kind", "") in ("mossbound_oathkeeper", "oakhollow_wyrm") or getattr(e, "id", "") == "nolan_gate":
+                    if getattr(e, "kind", "") in ("mossbound_oathkeeper", "oakhollow_wyrm"):
                         bx, by = getattr(e, "spawn_x", e.x), getattr(e, "spawn_y", e.y)
                         d_old = math.hypot(self.x - bx, self.y - by)
                         d_new = math.hypot(nx - bx, ny - by)
@@ -2080,18 +2078,13 @@ class Enemy:
 
     def take_damage(self, amount, game, crit=False, kb=(0, 0), source="melee"):
         if not self.alive:
-            return 0
-        if getattr(self, "is_boss", False) and not getattr(self, "arena_lock", False):
-            _p = getattr(game, "player", None)
-            if _p is not None:
-                _dist = math.hypot(_p.x - self.x, _p.y - self.y)
-                _agg = float(getattr(self, "aggro_range", 260.0))
-                _ring_boss = getattr(self, "kind", "") in ("mossbound_oathkeeper", "oakhollow_wyrm") or getattr(self, "id", "") == "nolan_gate"
-                _outside_ring = _ring_boss and math.hypot(_p.x - getattr(self, "spawn_x", self.x), _p.y - getattr(self, "spawn_y", self.y)) > 250.0
-                if _dist > _agg or _outside_ring:
-                    if getattr(self, "sealed", False) or _outside_ring or _dist > _agg:
-                        game.spawn_text(self.x, self.y - 48.0, "Sealed", (196, 224, 238), 15)
-                        return 0
+            return
+        if getattr(self, "is_boss", False) and (getattr(self, "sealed", False) or not getattr(self, "arena_lock", True)):
+            p = getattr(game, "player", None)
+            if p is not None and math.hypot(p.x - self.x, p.y - self.y) > getattr(self, "aggro_range", 260.0):
+                if game is not None and hasattr(game, "spawn_text"):
+                    game.spawn_text(self.x, self.y - 24, "Sealed", (190, 215, 240), size=14)
+                return 0
         if self.invuln_t > 0.0:
             game.spawn_text(self.x, self.y - 48.0, "WARDED", (170, 205, 255), 16)
             return 0
@@ -3972,11 +3965,6 @@ class NolanHighland(Artorias):
         amt = float(amount)
         if getattr(self, "peaceful_done", False) or getattr(self, "_peaceful_triggered", False):
             return False
-        if not getattr(self, "arena_lock", False) and game is not None:
-            _p = getattr(game, "player", None)
-            if _p is not None and math.hypot(_p.x - self.x, _p.y - self.y) > float(getattr(self, "aggro_range", 280.0)):
-                game.spawn_text(self.x, self.y - 48.0, "Sealed", (196, 224, 238), 15)
-                return 0
         # 2-hit forgiveness system while Nolan is neutral (horse never charges under 3 hits!)
         if getattr(self, "neutral", False) and self.alive:
             self.provoke_hits = int(getattr(self, "provoke_hits", 0)) + 1

@@ -2527,9 +2527,7 @@ def _bush(variant, frame, big=False):
     s = surface(w, h)
     cx = w // 2
     sway = 0
-    # Two-layer base contact shadow for stronger grounding on new terrain tiles
-    pygame.draw.ellipse(s, (4, 8, 12, 62), (cx - w // 3 - 2, h - 10, 2 * w // 3 + 4, 10))
-    pygame.draw.ellipse(s, (4, 8, 12, 112), (cx - w // 3 + 2, h - 9, 2 * w // 3 - 4, 7))
+    pygame.draw.ellipse(s, (4, 8, 12, 84), (cx - w // 3, h - 10, 2 * w // 3, 9))
     cols = (((10, 32, 28), (18, 52, 42), (34, 84, 58), (68, 126, 76), (142, 180, 100)),
             ((14, 34, 26), (28, 56, 36), (52, 92, 52), (92, 132, 66), (172, 188, 96)),
             ((8, 30, 38), (16, 52, 58), (30, 84, 86), (62, 122, 108), (132, 172, 138)))[variant % 3]
@@ -2537,12 +2535,6 @@ def _bush(variant, frame, big=False):
                             (6, -8, 9, 3), (-13, -17, 8, 3), (12, -18, 8, 3)):
         _leaf_clump(s, cx + dx + (sway if tier >= 3 else 0), h - 8 + dy, r * (1.15 if big else 1.0),
                     _tier_cols(cols, tier), rng)
-    # Subtle sunlit crown tips using PAL tones (no extra surfaces)
-    tip_col = (PAL["leaf_l"], PAL["grass_l"], PAL["emerald_l"])[variant % 3]
-    for tx_off, ty_off in ((-9, -24), (-2, -28), (5, -26), (-14, -21), (10, -21)):
-        px_t, py_t = cx + tx_off + rng.randrange(-1, 2), h - 8 + ty_off + rng.randrange(-1, 2)
-        if 1 <= px_t < w - 2 and 1 <= py_t < h - 2:
-            pygame.draw.rect(s, tip_col, (px_t, py_t, 2, 1))
     if variant == 2:
         for _ in range(8):
             fx, fy = cx + rng.randrange(-15, 16), h - 8 + rng.randrange(-26, -4)
@@ -2806,15 +2798,14 @@ def _ruin_wall(variant):
     rng = _rng("ruin_wall", variant)
     w, h = 32, 62
     s = surface(w, h)
-    # Solid mortar backing spanning full width so adjacent tiles fuse seamlessly
     pygame.draw.rect(s, (30, 34, 44), (0, 10, w, h - 10))
-    for r, y0 in enumerate(range(12, h - 4, 10)):
+    for r, y0 in enumerate(range(12, h, 10)):
         off = 0 if r % 2 == 0 else -8
         for x in range(off, w, 16):
-            xa, xb = max(0, x + 1), min(w, x + 15)
+            xa, xb = max(1, x + 1), min(w - 1, x + 15)
             if xb - xa < 4:
                 continue
-            col = _shade(PAL["stone"], rng.uniform(0.82, 1.04))
+            col = _shade(PAL["stone"], rng.uniform(0.8, 1.04))
             if rng.random() < 0.25:
                 col = _mix(col, PAL["moss_d"], 0.35)
             pygame.draw.rect(s, col, (xa, y0 + 1, xb - xa, 8))
@@ -2823,31 +2814,25 @@ def _ruin_wall(variant):
             if rng.random() < 0.5:
                 px_ = rng.randrange(xa, max(xa + 1, xb - 3))
                 pygame.draw.line(s, _shade(col, 0.7), (px_, y0 + 3), (px_ + 3, y0 + 6))
-    # Subtle side edge highlight (left) & shadow (right) without breaking continuity
-    pygame.draw.line(s, _mix(PAL["stone"], PAL["stone_l"], 0.25), (0, 11), (0, h - 5))
-    pygame.draw.line(s, _mix(PAL["stone"], PAL["slate_d"], 0.45), (w - 1, 11), (w - 1, h - 5))
-    # Grounded wall base shadow
-    pygame.draw.rect(s, (18, 20, 28, 170), (0, h - 5, w, 5))
-    pygame.draw.line(s, (12, 14, 20, 210), (0, h - 1), (w - 1, h - 1))
-    # Top stone cap (solid across full width so horizontal & vertical walls join cleanly)
-    pygame.draw.rect(s, _shade(PAL["stone"], 0.96), (0, 0, w, 6))
-    pygame.draw.line(s, PAL["stone_hl"], (0, 0), (w - 1, 0))
-    pygame.draw.line(s, _mix(PAL["stone"], PAL["stone_l"], 0.35), (0, 1), (w - 1, 1))
-    pygame.draw.line(s, _shade(PAL["stone_d"], 0.85), (0, 5), (w - 1, 5))
     pygame.draw.rect(s, PAL["stone_d"], (0, 6, w, 7))
-    pygame.draw.rect(s, PAL["stone_l"], (0, 6, w, 2))
-    pygame.draw.line(s, PAL["stone_hl"], (0, 6), (w - 1, 6))
+    pygame.draw.rect(s, PAL["stone_l"], (0, 5, w, 3))
+    pygame.draw.line(s, PAL["stone_hl"], (0, 5), (w - 1, 5))
     pygame.draw.line(s, PAL["slate_d"], (0, 12), (w - 1, 12))
-    # Keep moss & hanging vines per variant
     for _ in range(3 + variant * 2):
         mx = rng.randrange(0, w - 3)
-        my = rng.choice((2, 4, 5, 7, 10, 13, 22, 32, 42))
+        my = rng.choice((4, 5, 7, 10, 13, 22, 32, 42))
         pygame.draw.rect(s, rng.choice((PAL["moss"], PAL["moss_d"], PAL["leaf"])), (mx, my, rng.choice((2, 3, 4)), 2))
         if variant >= 1 and rng.random() < 0.6:
             ln = rng.randrange(4, 18)
             for i in range(ln):
-                yy = min(h - 2, my + i)
-                s.set_at((min(w - 1, mx + (1 if i % 5 == 3 else 0)), yy), PAL["moss"] if i % 2 else PAL["leaf"])
+                s.set_at((min(w - 1, mx + (1 if i % 5 == 3 else 0)), my + i), PAL["moss"] if i % 2 else PAL["leaf"])
+    # Solid stone-block top cap bevel & side shading so adjacent wall tiles merge into a solid block
+    pygame.draw.rect(s, _mix(PAL["stone_d"], PAL["stone"], 0.45), (0, 0, w, 6))
+    pygame.draw.line(s, PAL["stone_hl"], (0, 0), (w - 1, 0))
+    pygame.draw.line(s, PAL["slate_d"], (0, 5), (w - 1, 5))
+    pygame.draw.line(s, _shade(PAL["stone_d"], 0.85), (0, 6), (0, h - 1))
+    pygame.draw.line(s, _shade(PAL["stone_d"], 0.78), (w - 1, 6), (w - 1, h - 1))
+    pygame.draw.rect(s, (10, 12, 20, 75), (0, h - 4, w, 4))
     return s
 
 
@@ -3786,12 +3771,9 @@ def _fern(variant, frame):
     w, h = 40, 36
     s = surface(w, h)
     cx = 20
-    # Two-layer base shadow for crisp grounding
-    pygame.draw.ellipse(s, (4, 8, 12, 58), (cx - 12, h - 8, 24, 7))
-    pygame.draw.ellipse(s, (4, 8, 12, 108), (cx - 8, h - 7, 16, 5))
+    pygame.draw.ellipse(s, (4, 8, 12, 70), (cx - 9, h - 7, 18, 5))
     sway = (0, 0.4, 0, -0.4)[frame % 4]
     cols = ((PAL["moss_d"], PAL["moss"], PAL["leaf"], PAL["emerald_l"]), (PAL["emerald_d"], PAL["emerald"], PAL["emerald_l"], PAL["leaf_l"]))[variant % 2]
-    tip_hl = PAL["leaf_l"] if variant % 2 == 0 else PAL["grass_l"]
     for i in range(7 if variant != 2 else 9):
         a = math.radians(-90 + (i - (3 if variant != 2 else 4)) * 25 + rng.randrange(-5, 6))
         ln = rng.randrange(13, 20 if variant == 0 else 16)
@@ -3799,19 +3781,14 @@ def _fern(variant, frame):
         for k in range(ln):
             px_ = fx + math.cos(a) * k + math.sin(k * 0.5) * 1.2 * (1 if a > -1.57 else -1) + sway * (k / ln)
             py_ = fy + math.sin(a) * k + 0.045 * k * k
-            if k >= ln - 2:
-                col = tip_hl
-            elif k < ln * 0.25:
-                col = cols[0]
-            elif k < ln * 0.45:
+            col = cols[2] if k % 3 else cols[3]
+            if k < ln * 0.4:
                 col = cols[1]
-            else:
-                col = cols[2] if k % 3 else cols[3]
             pygame.draw.rect(s, col, (int(px_), int(py_), 2, 2))
             if k > 3 and k % 2 == 0:
                 side = 1 if (k // 2) % 2 == 0 else -1
                 lx = px_ + side * (2 + k * 0.14)
-                pygame.draw.rect(s, tip_hl if k >= ln - 4 else (cols[3] if k % 4 == 0 else cols[2]), (int(lx), int(py_) + (1 if side > 0 else -1), 2, 2))
+                pygame.draw.rect(s, cols[3] if k % 4 == 0 else cols[2], (int(lx), int(py_) + (1 if side > 0 else -1), 2, 2))
     return s
 
 
@@ -3819,30 +3796,20 @@ def _reeds(variant, frame):
     rng = _rng("reeds", variant)
     w, h = 44, 54
     s = surface(w, h)
-    # Grounded base shadow rim beneath reed clump
-    pygame.draw.ellipse(s, (4, 8, 12, 68), (5, h - 9, w - 10, 8))
-    pygame.draw.ellipse(s, (4, 8, 12, 108), (9, h - 8, w - 18, 5))
     sway = (0, 1, 0, 0)[frame % 4]
     for i in range(7 + variant):
         x = 8 + i * 4 + rng.randrange(-1, 2)
         ln = rng.randrange(22, 42)
         col = rng.choice((PAL["moss"], PAL["emerald"], PAL["grass_l"], PAL["moss_d"]))
-        base_col = PAL["moss_d"] if i % 2 == 0 else PAL["emerald_d"]
         for k in range(ln):
             xx = x + int(math.sin(k * 0.09 + i) * 2.4) + (sway if k > ln - 10 else 0)
-            if 0 <= xx < w and 0 <= h - 4 - k < h:
-                c_draw = base_col if k < 7 else (PAL["leaf_l"] if k >= ln - 2 else col)
-                s.set_at((xx, h - 4 - k), c_draw)
-                if k % 3 == 0 and xx + 1 < w:
-                    s.set_at((xx + 1, h - 4 - k), _shade(c_draw, 1.25))
+            s.set_at((xx, h - 4 - k), col)
+            if k % 3 == 0:
+                s.set_at((xx + 1, h - 4 - k), _shade(col, 1.25))
         if i % 2 == 0:
             top = h - 4 - ln
-            hx = x + int(math.sin(ln * 0.09 + i) * 2.4) + sway
-            pygame.draw.rect(s, PAL["wood_d"], (hx, top - 7, 3, 9), border_radius=1)
-            if 0 <= hx + 1 < w and 0 <= top - 6 < h:
-                s.set_at((hx + 1, top - 6), PAL["wood"])
-                if 0 <= top - 7 < h:
-                    s.set_at((hx + 1, top - 7), PAL["sand_l"] if "sand_l" in PAL else _shade(PAL["wood"], 1.28))
+            pygame.draw.rect(s, PAL["wood_d"], (x + int(math.sin(ln * 0.09 + i) * 2.4) + sway, top - 7, 3, 9), border_radius=1)
+            s.set_at((x + int(math.sin(ln * 0.09 + i) * 2.4) + sway + 1, top - 6), PAL["wood"])
     rng2 = _rng("reeds_water", variant)
     for _ in range(4):
         yy = h - rng2.randrange(2, 8)

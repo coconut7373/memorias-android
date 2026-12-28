@@ -32,6 +32,9 @@ from entities import (
 )
 
 # ----------------------------------------------------------------------------- save / progression constants
+_IS_ANDROID = "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ
+
+
 def _app_dir():
     """Return writable data dir on Android, executable dir (frozen) or script dir."""
     android_private = os.environ.get("ANDROID_PRIVATE")
@@ -67,7 +70,7 @@ def build_restart_command(resume_save=False, main_script=None):
 
 def launch_restart_process(resume_save=False, delay=0.15):
     """Spawn a clean replacement process after SDL/mixer shutdown and exit safely."""
-    if "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ:
+    if _IS_ANDROID:
         return False
     import subprocess
     import time as _time
@@ -727,8 +730,8 @@ class Camera:
 
 
 # ----------------------------------------------------------------------------- procedural audio (44.1 kHz stereo synth)
-_AUDIO_RATE = 44100
-_AUDIO_BUFFER = 512
+_AUDIO_RATE = 22050 if _IS_ANDROID else 44100
+_AUDIO_BUFFER = 1024 if _IS_ANDROID else 512
 _AUDIO_CHANNELS = 16
 _AUDIO_RESERVED = 3          # channels 0-2 are ambient beds; 3-15 are SFX
 _SYNTH_CACHE = {}            # rate -> {"sounds": {name: bytes}, "amb": {name: bytes}, "variants": {name: [bytes]}}
@@ -2835,7 +2838,7 @@ class Game:
         except Exception:
             pass
         self.touch = None
-        if "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ:
+        if _IS_ANDROID:
             try:
                 from touch_controls import TouchControls
                 dw, dh = self._display.get_size() if self._display is not None else (SCREEN_W, SCREEN_H)
@@ -2978,10 +2981,8 @@ class Game:
         self._hl_auto_tp_cd = 0.0
         self.visited_zones = set()
         self._reset_fog_maps()
-        _cit_ox = getattr(self._citadel_world, "offset_x", CITADEL_OFFSET_X)
-        _cit_oy = getattr(self._citadel_world, "offset_y", CITADEL_OFFSET_Y)
-        self._mire_portal_pos = ((PORTAL_CITADEL_TILE[0] + _cit_ox) * TILE, (PORTAL_CITADEL_TILE[1] + _cit_oy) * TILE)
-        self._citadel_return = (self._mire_portal_pos[0], self._mire_portal_pos[1] + 2.0 * TILE)
+        self._citadel_return = (PORTAL_CITADEL_TILE[0] * TILE, (PORTAL_CITADEL_TILE[1] + 2.0) * TILE)
+        self._mire_portal_pos = (PORTAL_CITADEL_TILE[0] * TILE, PORTAL_CITADEL_TILE[1] * TILE)
         self._mire_return_pos = (PORTAL_MIRE_RETURN_TILE[0] * TILE, PORTAL_MIRE_RETURN_TILE[1] * TILE)
         self._inv_sel = None
         self._hitstop = 0.0
@@ -3972,10 +3973,18 @@ class Game:
             except Exception:
                 pass
 
-        progress_q = queue.Queue()
         audio_rate = getattr(self.audio, "rate", _AUDIO_RATE)
-        worker = threading.Thread(target=self._boot_cpu_worker, args=(progress_q, audio_rate), daemon=True)
-        worker.start()
+        use_thread = not _IS_ANDROID
+        progress_q = queue.Queue() if use_thread else None
+        worker = None
+        android_step = 0
+        if use_thread:
+            worker = threading.Thread(target=self._boot_cpu_worker, args=(progress_q, audio_rate), daemon=True)
+            worker.start()
+        else:
+            # Main-thread step-by-step boot on Android avoids SDL2/Pygame thread deadlocks
+            self._android_audio_lazy_started = False
+            self._android_audio_lazy_done = False
 
         cpu_done = False
         cpu_payload = None
@@ -4002,27 +4011,71 @@ class Game:
                 if ls is not None and ls.is_active:
                     ls.handle_event(ev)
 
-            # Drain non-blocking queue messages from worker thread
-            while True:
-                try:
-                    msg_kind, msg_val = progress_q.get_nowait()
-                except queue.Empty:
-                    break
-                if msg_kind == "progress":
-                    if ls is not None and isinstance(msg_val, tuple) and len(msg_val) >= 1:
-                        ls.set_progress(msg_val[0], msg_val[1] if len(msg_val) > 1 else "")
-                elif msg_kind == "done":
-                    cpu_payload = msg_val
-                    cpu_done = True
-                elif msg_kind == "error":
-                    self._boot_error = msg_val
+            # Step-by-step main-thread loading on Android (no background thread)
+            if not use_thread and not cpu_done:
+                if android_step == 0:
+                    if ls is not None:
+                        ls.set_progress(0.18, "world")
+                    android_step = 1
+                elif android_step == 1:
                     try:
-                        print("Memorias boot worker error:")
-                        _tb.print_exception(type(msg_val), msg_val, msg_val.__traceback__)
-                    except Exception:
-                        pass
+                        _w_obj = WorldMap(defer_bake=True)
+                    except Exception as exc:
+                        self._boot_error = exc
+                        _w_obj = None
+                    cpu_payload = {"world": _w_obj, "water_points": [], "water_chunks": {}, "fire_points": [], "audio_bank": None}
+                    if ls is not None:
+                        ls.set_progress(0.50, "index")
+                    android_step = 2
+                elif android_step == 2:
+                    _w_obj = cpu_payload.get("world") if cpu_payload else None
+                    if _w_obj is not None:
+                        _water_pts = []
+                        _water_ch = {}
+                        _mw, _mh = world_map_size(_w_obj)
+                        for _ty in range(_mh):
+                            for _tx in range(_mw):
+                                _wk = _w_obj.tile(_tx, _ty)
+                                if _wk in WATER_TILES:
+                                    _water_pts.append((_tx * TILE + TILE * 0.5, _ty * TILE + TILE * 0.5))
+                                    _water_ch.setdefault((_tx // 10, _ty // 10), []).append((_tx, _ty, _wk))
+                        _fire_pts = []
+                        for _pr in _w_obj.props:
+                            _li = _pr.light
+                            if _li and _li[1][0] > 190 and _li[1][2] < 150:
+                                _fire_pts.append((_pr.x, _pr.y - 20.0))
+                        for _cf in _w_obj.campfires:
+                            _fire_pts.append((_cf["tx"] * TILE, _cf["ty"] * TILE - 14.0))
+                        cpu_payload["water_points"] = _water_pts
+                        cpu_payload["water_chunks"] = _water_ch
+                        cpu_payload["fire_points"] = _fire_pts
+                    if ls is not None:
+                        ls.set_progress(0.65, "props")
                     cpu_done = True
-                    cpu_payload = None
+                    # Lazy-load audio after entering menu on Android so boot is fast & never hangs
+                    sounds_done = True
+            elif use_thread:
+                # Drain non-blocking queue messages from worker thread (PC)
+                while True:
+                    try:
+                        msg_kind, msg_val = progress_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if msg_kind == "progress":
+                        if ls is not None and isinstance(msg_val, tuple) and len(msg_val) >= 1:
+                            ls.set_progress(msg_val[0], msg_val[1] if len(msg_val) > 1 else "")
+                    elif msg_kind == "done":
+                        cpu_payload = msg_val
+                        cpu_done = True
+                    elif msg_kind == "error":
+                        self._boot_error = msg_val
+                        try:
+                            print("Memorias boot worker error:")
+                            _tb.print_exception(type(msg_val), msg_val, msg_val.__traceback__)
+                        except Exception:
+                            pass
+                        cpu_done = True
+                        cpu_payload = None
 
             # Main-thread micro-batches (<= 16ms combined budget per frame)
             if cpu_done and not finalized:
@@ -4051,12 +4104,16 @@ class Game:
 
                 # Step 1: finalize prop Surface sizes on main thread
                 if not props_done and self.world is not None:
-                    props_done = self.world.finalize_prop_sizes_batch(max_items=28, budget_ms=8.0)
+                    _p_items = 64 if _IS_ANDROID else 28
+                    _p_budget = 28.0 if _IS_ANDROID else 8.0
+                    props_done = self.world.finalize_prop_sizes_batch(max_items=_p_items, budget_ms=_p_budget)
                     if ls is not None:
                         ls.set_progress(0.70, "props")
                 # Step 2: bake world chunks on main thread
                 elif not chunks_done and self.world is not None:
-                    chunks_done = self.world.bake_chunk_batch(max_chunks=3, budget_ms=10.0)
+                    _c_items = 6 if _IS_ANDROID else 3
+                    _c_budget = 30.0 if _IS_ANDROID else 10.0
+                    chunks_done = self.world.bake_chunk_batch(max_chunks=_c_items, budget_ms=_c_budget)
                     if ls is not None:
                         total = max(1, getattr(self.world, "_bake_total", 1))
                         rem = len(getattr(self.world, "_bake_queue", ()))
@@ -4101,7 +4158,8 @@ class Game:
             elif finalized:
                 break
 
-        worker.join(timeout=0.3)
+        if worker is not None:
+            worker.join(timeout=0.3)
         self.loading = None
         return bool(self._boot_ready)
 
@@ -6390,12 +6448,12 @@ class Game:
         if self.training_active:
             return
         self.training_active = True
-        off_y = getattr(self.world, "offset_y", 0)
         for g in self.gates:
             if getattr(g, "training", False):
                 g.locked = True
                 g.opened = False
                 self.sfx("gate", g.x, g.y)
+        off_y = getattr(self.world, "offset_y", 0)
         mob = make_enemy(dict(id="training_slime", kind="slime", tx=27.0, ty=41.5 + off_y, zone=Z_VILLAGE, is_training=True), self.difficulty, self)
         self.enemies.append(mob)
         self.training_enemy = mob
@@ -7059,42 +7117,20 @@ class Game:
         if p.alive:
             p.update(sim, self)
             self._update_fog_of_war()
-            # Immediately enforce locked Boss & Training fog gates (+6px push-in) so player can never slip out
-            if not getattr(self, "dev_noclip", False):
-                for g in self.gates:
-                    if getattr(g, "fog", False) and (g.locked or (g.training and self.training_active)):
-                        hb = p.hitbox()
-                        if hb.colliderect(g.rect):
-                            if g.rect.w > g.rect.h:
-                                # Horizontal gate (Training north gate or Courtyard south gate): keep player on arena side
-                                p.y = (g.rect.bottom + HITBOX_H + 6) if g.training else (g.rect.top - 6)
+            # Immediately enforce locked Boss & Training fog gates so player can never slip out
+            for g in self.gates:
+                if not getattr(self, "dev_noclip", False) and getattr(g, "fog", False) and (g.locked or (g.training and self.training_active)):
+                    hb = p.hitbox()
+                    if hb.colliderect(g.rect):
+                        if g.rect.w > g.rect.h:
+                            # Horizontal gate (e.g. Training north gate or Courtyard south gate): keep player firmly on arena side
+                            p.y = (g.rect.bottom + HITBOX_H + 6) if g.training else (g.rect.top - 6)
+                        else:
+                            # Vertical gate (e.g. Sanctuary east boss, Courtyard W/E, Maniac boss fog)
+                            if g.id == "fog_courtyard_e":
+                                p.x = g.rect.left - HITBOX_W * 0.5 - 6
                             else:
-                                # Vertical gate (Maniac, Sanctuary, Courtyard W/E, Alderbrook bridge)
-                                if g.id == "fog_courtyard_e":
-                                    p.x = g.rect.left - HITBOX_W * 0.5 - 6
-                                elif g.id in ("fog_courtyard_w", "sanctuary_gate", "maniac_boss_fog", "alderbrook_warden_seal"):
-                                    p.x = g.rect.right + HITBOX_W * 0.5 + 6
-                                else:
-                                    # Fallback: keep player on the side of the gate's locked boss
-                                    push_right = True
-                                    if getattr(g, "boss_id", None):
-                                        for _be in self.enemies:
-                                            if getattr(_be, "id", None) == g.boss_id:
-                                                push_right = (_be.x >= g.rect.centerx)
-                                                break
-                                    p.x = (g.rect.right + HITBOX_W * 0.5 + 6) if push_right else (g.rect.left - HITBOX_W * 0.5 - 6)
-                # Enforce 250px circular fog rings for awakened Mirewood bosses & Nolan
-                for _be in self.enemies:
-                    if getattr(_be, "alive", False) and getattr(_be, "is_boss", False) and getattr(_be, "arena_lock", False):
-                        if getattr(_be, "kind", "") in ("mossbound_oathkeeper", "oakhollow_wyrm") or getattr(_be, "id", "") == "nolan_gate":
-                            bx = getattr(_be, "spawn_x", _be.x)
-                            by = getattr(_be, "spawn_y", _be.y)
-                            dx_r, dy_r = p.x - bx, p.y - by
-                            d_r = math.hypot(dx_r, dy_r)
-                            max_r = 244.0
-                            if d_r > max_r and d_r > 0.001:
-                                p.x = bx + (dx_r / d_r) * max_r
-                                p.y = by + (dy_r / d_r) * max_r
+                                p.x = g.rect.right + HITBOX_W * 0.5 + 6
         if self.state == "play":
             self._astar_budget = 2
             for e in self.enemies:
@@ -7163,7 +7199,31 @@ class Game:
         else:
             self.world.update_canopy_fade(p.x, p.y, dt)
 
+    def _tick_lazy_audio(self):
+        if not _IS_ANDROID or getattr(self, "_android_audio_lazy_done", True):
+            return
+        if self.audio is None or not getattr(self.audio, "ok", False):
+            self._android_audio_lazy_done = True
+            return
+        if not getattr(self, "_android_audio_lazy_started", False):
+            self._android_audio_lazy_started = True
+            try:
+                rate = getattr(self.audio, "rate", _AUDIO_RATE)
+                bank = _SYNTH_CACHE.get(rate)
+                if bank is None:
+                    bank = _synth_bank(rate)
+                self.audio.prepare_sound_queue(bank)
+            except Exception:
+                self._android_audio_lazy_done = True
+            return
+        try:
+            self._android_audio_lazy_done = self.audio.build_sounds_batch(max_items=2, budget_ms=4.0)
+        except Exception:
+            self._android_audio_lazy_done = True
+
     def update(self, dt):
+        if _IS_ANDROID and getattr(self, "_boot_ready", False) and not getattr(self, "_android_audio_lazy_done", True):
+            self._tick_lazy_audio()
         # Always advance UI animations & anti-misclick cooldown with real dt
         if self.ui_cooldown > 0.0:
             self.ui_cooldown = max(0.0, self.ui_cooldown - dt)
@@ -7588,10 +7648,9 @@ class Game:
                         pygame.draw.ellipse(_ring, (72, 168, 255, int(110 * _pulse)), (4, 8, _pr * 2 + 4, _pr + 12), 4)
                         pygame.draw.ellipse(_ring, (238, 212, 128, int(90 * _pulse)), (10, 12, _pr * 2 - 8, _pr + 4), 2)
                         self.screen.blit(_ring, (_hsx - _pr - 6, _hsy - _pr // 2 - 8))
-            if self.map_id in ("citadel", "mirewood", "maniac"):
-                px_m, py_m = self._mire_portal_pos if self.map_id == "citadel" else self._mire_return_pos
-                if cx - 120 <= px_m <= cx + vw + 120 and cy - 120 <= py_m <= cy + vh + 120:
-                    draw_list.append((float(py_m), 99, px_m, ("mire_portal", px_m, py_m)))
+            px_m, py_m = self._mire_portal_pos if self.map_id == "citadel" else self._mire_return_pos
+            if cx - 120 <= px_m <= cx + vw + 120 and cy - 120 <= py_m <= cy + vh + 120:
+                draw_list.append((float(py_m), 99, px_m, ("mire_portal", px_m, py_m)))
         draw_list.sort(key=lambda it: (it[0], it[1], it[2]))
         for y, typ, x, obj in draw_list:
             if typ == 0:
@@ -7802,9 +7861,8 @@ class Game:
         self._draw_world(cx, cy, view, props=props)
         if isinstance(self.world, MirewoodWorld):
             self._draw_mire_atmosphere(scr, cx, cy)
-        for e in getattr(self, "enemies", ()):
-            if getattr(e, "alive", False) and getattr(e, "is_boss", False) and getattr(e, "arena_lock", False):
-                if getattr(e, "kind", "") in ("mossbound_oathkeeper", "oakhollow_wyrm") or getattr(e, "id", "") == "nolan_gate":
+            for e in getattr(self, "enemies", ()):
+                if getattr(e, "alive", False) and getattr(e, "is_boss", False) and getattr(e, "arena_lock", False):
                     bx = int(getattr(e, "spawn_x", e.x) - cx)
                     by = int(getattr(e, "spawn_y", e.y) - cy)
                     pulse = 0.5 + 0.5 * math.sin(self.time * 3.6)
