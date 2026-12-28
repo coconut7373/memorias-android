@@ -13,7 +13,6 @@ from typing import Any, Dict, List
 
 from kivy.app import App
 from kivy.clock import Clock
-from kivy.core.window import Window
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.utils import platform
@@ -463,7 +462,11 @@ class MemoriasApp(App):
 
     def build(self) -> FloatLayout:
         if platform == "android":
-            Window.fullscreen = "auto"
+            try:
+                from kivy.core.window import Window
+                Window.fullscreen = "auto"
+            except Exception:
+                pass
         self._host = FloatLayout()
         self._loading_lbl = Label(text="Loading Memorias...", font_size="18sp")
         self._host.add_widget(self._loading_lbl)
@@ -493,7 +496,7 @@ class MemoriasApp(App):
                     font_size="11sp",
                     halign="left",
                     valign="top",
-                    text_size=(max(200, Window.width * 0.92), max(200, Window.height * 0.92)),
+                    text_size=(max(200, self._host.width * 0.92), max(200, self._host.height * 0.92)),
                 )
             )
 
