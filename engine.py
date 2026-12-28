@@ -191,9 +191,9 @@ PARTICLE_STEPS = (0.25, 0.5, 1.0, 1.5)
 PARTICLE_NAMES = {0.25: "25%", 0.5: "50%", 1.0: "100%", 1.5: "150%"}
 TEXTURE_ORDER = ("low", "medium", "high")
 TEXTURE_NAMES = {"low": "Low", "medium": "Medium", "high": "High"}
-RESOLUTION_ORDER = ("native", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160")
+RESOLUTION_ORDER = ("854x480", "native", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160")
 RESOLUTION_NAMES = {
-    "native": "Native", "1280x720": "1280x720 (HD)", "1366x768": "1366x768",
+    "854x480": "854x480 (480p)", "native": "Native", "1280x720": "1280x720 (HD)", "1366x768": "1366x768",
     "1600x900": "1600x900", "1920x1080": "1920x1080 (FHD)",
     "2560x1440": "2560x1440 (2K)", "3840x2160": "3840x2160 (4K)",
 }
@@ -233,8 +233,9 @@ SETTINGS_SLIDERS = ("gfx_lighting_intensity", "gfx_screen_shake", "audio_master"
 # Presets drive the visual quality keys only.  vsync / fps_counter are display prefs and
 # audio is an independent section, so selecting a preset never touches them.
 PRESETS = {
-    "low": {"lighting": "basic", "volumetric": False, "cloud_shadows": False, "water_reflections": False,
-            "bloom": False, "particle_density": 0.25, "screen_shake": 0.5,
+    "low": {"lighting": "off", "zone_fog": False, "volumetric": False, "cloud_shadows": False,
+            "water_reflections": False, "bloom": False, "particle_density": 0.25,
+            "screen_shake": 0.0, "screen_shake_on": False, "damage_numbers": False,
             "texture_quality": "low", "ground_details": False},
     "medium": {"lighting": "soft", "volumetric": False, "cloud_shadows": True, "water_reflections": False,
                "bloom": True, "particle_density": 1.0, "screen_shake": 0.8,
@@ -1614,6 +1615,9 @@ class Audio:
     def start_ambient(self):
         if not self.ok or not self.amb:
             return
+        if self._amb_gain() <= 0.001:
+            self.stop()
+            return
         self.stop()
         try:
             if not pygame.mixer.get_init():
@@ -1644,7 +1648,7 @@ class Audio:
             self.amb_channels = {}
 
     def update_ambient(self, zone, dt, water_dist, fire_dist):
-        if not self.ok:
+        if not self.ok or self._amb_gain() <= 0.001:
             return
         if zone in (Z_WILDS, Z_FOREST, Z_RIVER):
             wt = 0.85
@@ -2227,6 +2231,9 @@ class Lighting:
         self.water_stats["glints"] = 0
         self.water_stats["streaks"] = 0
         self._dyn_budget_used = 0
+        if mode == "off" and not gfx.get("water_reflections", False) and not gfx.get("bloom", False):
+            self._frame_lights = []
+            return
         self._frame_lights = self._collect_lights(view)
         bloom_on = bool(gfx.get("bloom", True) and self._frame_lights)
         if mode != "off":
@@ -2308,10 +2315,7 @@ class Lighting:
         bigd = self._big_layer("dark")
         if bigd is not None:
             try:
-                if _IS_ANDROID:
-                    pygame.transform.scale(dark, (vw, vh), bigd)
-                else:
-                    pygame.transform.smoothscale(dark, (vw, vh), bigd)
+                pygame.transform.smoothscale(dark, (vw, vh), bigd)
                 scr.blit(bigd, (0, 0))
             except Exception:
                 pass
@@ -2340,7 +2344,7 @@ class Lighting:
             bigg = self._big_layer("glow")
             if bigg is not None:
                 try:
-                    pygame.transform.scale(glow, (vw, vh), bigg) if _IS_ANDROID else pygame.transform.smoothscale(glow, (vw, vh), bigg)
+                    pygame.transform.smoothscale(glow, (vw, vh), bigg)
                     scr.blit(bigg, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
                 except Exception:
                     pass
@@ -2473,10 +2477,7 @@ class Lighting:
         bigd = self._big_layer("dark")
         if bigd is not None:
             try:
-                if _IS_ANDROID:
-                    pygame.transform.scale(dark, (vw, vh), bigd)
-                else:
-                    pygame.transform.smoothscale(dark, (vw, vh), bigd)
+                pygame.transform.smoothscale(dark, (vw, vh), bigd)
                 scr.blit(bigd, (0, 0))
             except Exception:
                 pass
@@ -2484,7 +2485,7 @@ class Lighting:
         if bigg is not None:
             try:
                 glow.fill((195, 185, 175, 255), special_flags=pygame.BLEND_RGBA_MIN)
-                pygame.transform.scale(glow, (vw, vh), bigg) if _IS_ANDROID else pygame.transform.smoothscale(glow, (vw, vh), bigg)
+                pygame.transform.smoothscale(glow, (vw, vh), bigg)
                 scr.blit(bigg, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
             except Exception:
                 pass
@@ -2548,7 +2549,7 @@ class Lighting:
                     except Exception:
                         pass
         try:
-            layer = pygame.transform.scale(small, (vw, vh)) if _IS_ANDROID else pygame.transform.smoothscale(small, (vw, vh))
+            layer = pygame.transform.smoothscale(small, (vw, vh))
         except Exception:
             layer = small
         return _l_opt_alpha(layer)
@@ -3115,6 +3116,11 @@ class Game:
         win_h = max(1, int(win_h))
         cvw = max(1, int(getattr(self, "view_w", SCREEN_W)))
         cvh = max(1, int(getattr(self, "view_h", SCREEN_H)))
+        if _IS_ANDROID:
+            # Full-screen stretch on Android: avoids black-bar fill cost and uses full 20:9 screen.
+            self._view_scale = min(win_w / float(cvw), win_h / float(cvh))
+            self._view_rect = pygame.Rect(0, 0, win_w, win_h)
+            return
         sc = min(win_w / float(cvw), win_h / float(cvh))
         vw = max(1, int(round(cvw * sc)))
         vh = max(1, int(round(cvh * sc)))
@@ -3188,37 +3194,25 @@ class Game:
             self._update_viewport(dw, dh)
             vr = self._view_rect
             sw, sh = self.screen.get_size()
-            flt = "crisp" if _IS_ANDROID else self.settings.gfx.get("scale_filter", "crisp")
+            flt = self.settings.gfx.get("scale_filter", "crisp")
             if vr.x != 0 or vr.y != 0 or vr.w != dw or vr.h != dh:
                 disp.fill((0, 0, 0))
             src = self.screen
-            rw, rh = getattr(self, "_applied_render_size", (sw, sh))
-            if (not _IS_ANDROID) and rw > 0 and rh > 0 and (rw != sw or rh != sh) and (rw != vr.w or rh != vr.h):
-                rkey = (rw, rh, sw, sh)
-                if self._render_buf is None or self._render_buf_key != rkey:
-                    try:
-                        self._render_buf = _l_opt_opaque(pygame.Surface((rw, rh)))
-                    except Exception:
-                        self._render_buf = None
-                    self._render_buf_key = rkey
-                rbuf = self._render_buf
-                if rbuf is not None:
-                    try:
-                        if flt == "smooth":
-                            pygame.transform.smoothscale(self.screen, (rw, rh), rbuf)
-                        else:
-                            pygame.transform.scale(self.screen, (rw, rh), rbuf)
-                        src = rbuf
-                    except Exception:
-                        try:
-                            src = (pygame.transform.smoothscale(self.screen, (rw, rh))
-                                   if flt == "smooth" else pygame.transform.scale(self.screen, (rw, rh)))
-                        except Exception:
-                            src = self.screen
             src_w, src_h = src.get_size()
             if vr.w == src_w and vr.h == src_h:
                 disp.blit(src, (vr.x, vr.y))
             else:
+                # Single-pass scale directly into display (when full-screen) or cached dst buffer.
+                # Eliminates the previous double-scale (1280x720 -> rbuf -> dst -> disp).
+                if vr.x == 0 and vr.y == 0 and vr.w == dw and vr.h == dh:
+                    try:
+                        if flt == "smooth":
+                            pygame.transform.smoothscale(src, (vr.w, vr.h), disp)
+                        else:
+                            pygame.transform.scale(src, (vr.w, vr.h), disp)
+                        return
+                    except Exception:
+                        pass
                 bkey = (vr.w, vr.h, src_w, src_h)
                 if self._scale_buf is None or self._scale_buf_key != bkey:
                     try:
@@ -7650,9 +7644,17 @@ class Game:
                     if -96 < _hsx < SCREEN_W + 96 and -96 < _hsy < SCREEN_H + 96:
                         _pulse = 0.65 + 0.35 * math.sin(self.time * 3.6)
                         _pr = int(26 + 5 * _pulse)
-                        _ring = pygame.Surface((_pr * 2 + 12, _pr * 2 + 12), pygame.SRCALPHA)
-                        pygame.draw.ellipse(_ring, (72, 168, 255, int(110 * _pulse)), (4, 8, _pr * 2 + 4, _pr + 12), 4)
-                        pygame.draw.ellipse(_ring, (238, 212, 128, int(90 * _pulse)), (10, 12, _pr * 2 - 8, _pr + 4), 2)
+                        _rkey = _pr
+                        _ring_cache = getattr(self, "_portal_ring_cache", None)
+                        if _ring_cache is None:
+                            _ring_cache = {}
+                            self._portal_ring_cache = _ring_cache
+                        _ring = _ring_cache.get(_rkey)
+                        if _ring is None:
+                            _ring = _l_opt_alpha(pygame.Surface((_pr * 2 + 12, _pr * 2 + 12), pygame.SRCALPHA))
+                            pygame.draw.ellipse(_ring, (72, 168, 255, 100), (4, 8, _pr * 2 + 4, _pr + 12), 4)
+                            pygame.draw.ellipse(_ring, (238, 212, 128, 82), (10, 12, _pr * 2 - 8, _pr + 4), 2)
+                            _ring_cache[_rkey] = _ring
                         self.screen.blit(_ring, (_hsx - _pr - 6, _hsy - _pr // 2 - 8))
             px_m, py_m = self._mire_portal_pos if self.map_id == "citadel" else self._mire_return_pos
             if cx - 120 <= px_m <= cx + vw + 120 and cy - 120 <= py_m <= cy + vh + 120:
@@ -7801,10 +7803,7 @@ class Game:
             self._zone_culled = 1 if unseen > 0 else 0
             if unseen > 0:
                 try:
-                    if _IS_ANDROID:
-                        pygame.transform.scale(surf, (vw, vh), self._zone_veil_big)
-                    else:
-                        pygame.transform.smoothscale(surf, (vw, vh), self._zone_veil_big)
+                    pygame.transform.smoothscale(surf, (vw, vh), self._zone_veil_big)
                 except Exception:
                     pass
             self._zone_veil_key = vkey
@@ -7877,8 +7876,7 @@ class Game:
                     pulse = 0.5 + 0.5 * math.sin(self.time * 3.6)
                     pygame.draw.circle(scr, (92, 214, 186), (bx, by), 250, 4)
                     pygame.draw.circle(scr, (180, 246, 228), (bx, by), int(248 + 3 * pulse), 2)
-        if not (_IS_ANDROID and self.settings.gfx.get("lighting", "basic") == "basic"):
-            self._draw_darkness(cx, cy)
+        self._draw_darkness(cx, cy)
         if self.state not in MENU_BG_STATES and self.settings.gfx.get("zone_fog", True) and not self.debug:
             self._draw_zone_veil(cx, cy, view)
         self._frame_props = None

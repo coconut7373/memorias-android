@@ -116,22 +116,33 @@ def _open_boot_display(pygame):
     mode = "borderless"
     vsync = True
     vi = False
+    scale_filter = "crisp"
+    preset = "low"
     try:
         here = os.path.dirname(os.path.abspath(__file__))
         sp = os.path.join(here, "settings.json")
         if os.path.exists(sp):
             with open(sp, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            gfx = data.get("gfx", data) if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                preset = str(data.get("preset", "low")).lower()
+                gfx = data.get("graphics") or data.get("gfx") or data
+            else:
+                gfx = {}
             if isinstance(gfx, dict):
                 mode = str(gfx.get("display_mode", "borderless"))
                 vsync = bool(gfx.get("vsync", True))
+                scale_filter = str(gfx.get("scale_filter", "crisp")).lower()
                 res = str(gfx.get("resolution", "1280x720"))
                 if "x" in res:
                     rw, rh = res.lower().split("x", 1)
                     w, h = max(640, int(rw)), max(360, int(rh))
             lang = str(data.get("lang", gfx.get("language", "en") if isinstance(gfx, dict) else "en")).lower()
             vi = lang.startswith("vi")
+    except Exception:
+        pass
+    try:
+        os.environ["SDL_HINT_RENDER_SCALE_QUALITY"] = "1" if scale_filter == "smooth" else "0"
     except Exception:
         pass
     try:
@@ -151,23 +162,24 @@ def _open_boot_display(pygame):
     else:
         flags = getattr(pygame, "RESIZABLE", 0)
     if _is_android():
-        flags = getattr(pygame, "FULLSCREEN", 0)
         vsync = False
-        try:
-            info = pygame.display.Info()
-            if info.current_w >= 320 and info.current_h >= 240:
-                w, h = int(info.current_w), int(info.current_h)
-        except Exception:
-            pass
+        scaled_flag = getattr(pygame, "SCALED", 0)
+        # Render internally at 854x480 (or user-selected resolution) and let SDL2/Mali-G57 GPU
+        # upscale to the full 1080x2400 screen instead of CPU software-blitting 10MB/frame.
+        if (w, h) == (1280, 720) and preset == "low":
+            w, h = 854, 480
+        flags = getattr(pygame, "FULLSCREEN", 0) | scaled_flag
     disp = None
     try:
         disp = pygame.display.set_mode((w, h), flags, vsync=1 if vsync else 0)
     except Exception:
         try:
-            disp = pygame.display.set_mode((w, h), flags)
+            fb_flags = getattr(pygame, "FULLSCREEN", 0) if _is_android() else flags
+            disp = pygame.display.set_mode((w, h), fb_flags)
         except Exception:
             try:
-                disp = pygame.display.set_mode((1280, 720), getattr(pygame, "RESIZABLE", 0))
+                disp = pygame.display.set_mode((854, 480) if _is_android() else (1280, 720),
+                                               getattr(pygame, "FULLSCREEN", 0) if _is_android() else getattr(pygame, "RESIZABLE", 0))
             except Exception:
                 disp = None
     if disp is not None:
