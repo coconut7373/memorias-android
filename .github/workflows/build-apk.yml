@@ -26,10 +26,23 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install "cython==0.29.36" buildozer
+          python - << 'EOF'
+          import buildozer, os, re
+          p = os.path.join(os.path.dirname(buildozer.__file__), "targets", "android.py")
+          txt = open(p, encoding="utf-8").read()
+          new_txt = re.sub(
+              r"(build-tools;[^\"]*?str\([^)]+\))",
+              r'\1.replace("rc", "-rc")',
+              txt,
+          )
+          if new_txt != txt:
+              open(p, "w", encoding="utf-8").write(new_txt)
+              print("Patched build-tools rc hyphen bug in", p)
+          EOF
 
       - name: Build APK
         run: |
-          yes | buildozer -v android debug
+          buildozer -v android debug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
