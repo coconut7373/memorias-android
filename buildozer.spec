@@ -1,27 +1,31 @@
 [app]
 title = Memorias
 package.name = memorias
-package.domain = org.memoriasgame
+package.domain = org.coconut7373
 source.dir = .
-source.include_exts = py,json,txt
-source.exclude_exts = pyc,pyo
-source.exclude_dirs = tests,bin,.github,__pycache__
-version = 1.0
+source.include_exts = py,png,jpg,jpeg,kv,atlas,json,ttf,ogg,wav
+source.exclude_dirs = .git,.github,.buildozer,bin,__pycache__
+version = 0.1.0
 
-requirements = python3==3.10.12,hostpython3==3.10.12,pygame
+requirements = python3,kivy==2.3.1
 
 orientation = landscape
 fullscreen = 1
 
-android.minapi = 26
+android.permissions = VIBRATE
 android.api = 34
-android.numeric_version = 3
+android.minapi = 26
+android.ndk = 25b
+android.ndk_api = 26
 android.archs = arm64-v8a
-android.enable_androidx = True
-android.allow_backup = True
 android.accept_sdk_license = True
-android.skip_update = False
+android.allow_backup = True
+android.wakelock = True
+android.logcat_filters = *:S python:D
+
+p4a.branch = v2024.01.21
+p4a.bootstrap = sdl2
 
 [buildozer]
 log_level = 2
-warn_on_root = 1
+warn_on_root = 0
