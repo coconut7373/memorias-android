@@ -18,7 +18,7 @@
     "ground_details": false,
     "language": "vi",
     "lighting": "basic",
-    "lighting_intensity": 0.6,
+    "lighting_intensity": 0.5,
     "particle_density": 0.25,
     "resolution": "auto",
     "scale_filter": "crisp",

@@ -40,6 +40,7 @@ class TouchControls:
         self.buttons = {}
         self._label_cache = {}
         self._overlay = None
+        self._dirty = True
         self._build_layout(self.w, self.h)
 
     def _build_layout(self, w, h):
@@ -79,6 +80,7 @@ class TouchControls:
             for name, (_, _, _, label, _) in self.buttons.items()
         }
         self._overlay = pygame.Surface((self.w, self.h), pygame.SRCALPHA)
+        self._dirty = True
 
     def resize(self, w, h):
         w, h = int(max(320, w)), int(max(240, h))
@@ -131,6 +133,7 @@ class TouchControls:
                     self.held.clear()
                     self.btn_fingers.clear()
                     self._sync_mouse_flags()
+                self._dirty = True
                 return pressed_keys
 
             if not self.visible:
@@ -143,6 +146,7 @@ class TouchControls:
                     self.btn_fingers[ev.finger_id] = name
                     self.held.add(name)
                     self._sync_mouse_flags()
+                    self._dirty = True
                     if name in ACTION_KEYS:
                         pressed_keys.append(ACTION_KEYS[name])
                     return pressed_keys
@@ -150,19 +154,23 @@ class TouchControls:
             if px < self.w * 0.36 and self.joy_finger is None:
                 self.joy_finger = ev.finger_id
                 self._update_joy(px, py)
+                self._dirty = True
         elif et == pygame.FINGERMOTION and self.visible and ev.finger_id == self.joy_finger:
             px, py = self._to_px(ev)
             self._update_joy(px, py)
+            self._dirty = True
         elif et == pygame.FINGERUP:
             if ev.finger_id == self.joy_finger:
                 self.joy_finger = None
                 self.move_x = 0.0
                 self.move_y = 0.0
                 self.sprint = False
+                self._dirty = True
             elif ev.finger_id in self.btn_fingers:
                 name = self.btn_fingers.pop(ev.finger_id)
                 self.held.discard(name)
                 self._sync_mouse_flags()
+                self._dirty = True
         return pressed_keys
 
     def draw(self, surf):
@@ -171,6 +179,10 @@ class TouchControls:
             self.resize(sw, sh)
 
         ov = self._overlay
+        if not self._dirty:
+            surf.blit(ov, (0, 0))
+            return
+        self._dirty = False
         ov.fill((0, 0, 0, 0))
 
         # Always draw compact toggle button so user can bring controls back anytime
