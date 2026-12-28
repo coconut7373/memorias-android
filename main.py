@@ -1,20 +1,15 @@
-"""Memorias (Kivy OpenGL ES 2 port) — main entry point.
+"""Memorias (Kivy OpenGL ES 2 port) — ultra-safe Android entry point.
 
-Wires together:
-  - storage.py        (StorageManager: atomic JSON settings & save slots)
-  - assets.py         (AssetManager: procedural GPU textures / optional atlas)
-  - world_renderer.py (WorldRenderer: chunked OpenGL ES 2 GPU tile/entity renderer)
-  - game_core.py      (GameCore: pure Python gameplay, AI, combat, boss, NPCs)
-  - ui_kivy.py        (UIManager: Main Menu, Hero Select, HUD, TouchControls, Modals)
-
-Zero Pygame imports — built strictly for Android Kivy APK builds via Buildozer.
+Defers all OpenGL ES 2 Texture/FBO creation until AFTER build() returns
+(when Android's EGL/GLES2 context is guaranteed active), and catches any
+import or runtime exception onto a readable on-screen error view.
 """
 from __future__ import annotations
 
 import os
 import time
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -23,15 +18,8 @@ from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
 from kivy.utils import platform
 
-from assets import AssetManager
-from game_core import GameCore, GamePhase, PlayerClass
-from storage import StorageManager
-from ui_kivy import UICallbacks, UIManager
-from world_renderer import WorldRenderer
-
 
 def _build_zone_tiles(zone_id: str, w: int = 48, h: int = 36) -> List[List[str]]:
-    """Generate a lightweight playable tile grid for the active zone."""
     tiles: List[List[str]] = []
     if zone_id == "highland":
         base_a, base_b, path_t, wall_t = "tile_grass", "tile_sand", "tile_path", "tile_wall"
@@ -57,8 +45,6 @@ def _build_zone_tiles(zone_id: str, w: int = 48, h: int = 36) -> List[List[str]]
 
 
 class _RenderProxy:
-    """Lightweight adapter mapping game_core entities to WorldRenderer attributes."""
-
     __slots__ = ("x", "y", "w", "h", "texture", "color", "flip_x", "cast_shadow", "z_bias")
 
     def __init__(
@@ -84,12 +70,21 @@ class _RenderProxy:
         self.z_bias = z_bias
 
 
-class MemoriasRoot(FloatLayout):
-    """Root widget hosting the GPU WorldRenderer beneath the lightweight UIManager."""
+class MemoriasGameController:
+    """Hosts StorageManager, AssetManager, WorldRenderer, GameCore, and UIManager."""
 
-    def __init__(self, app: "MemoriasApp", **kwargs: Any) -> None:
-        super().__init__(**kwargs)
+    def __init__(self, app: "MemoriasApp", host: FloatLayout) -> None:
+        from assets import AssetManager
+        from game_core import GameCore, PlayerClass
+        from storage import StorageManager
+        from ui_kivy import UICallbacks, UIManager
+        from world_renderer import WorldRenderer
+
+        self._PlayerClass = PlayerClass
+        self._GameCore = GameCore
         self.app = app
+        self.host = host
+
         self.storage = StorageManager()
         self.settings: Dict[str, Any] = self.storage.load_settings()
 
@@ -123,12 +118,10 @@ class MemoriasRoot(FloatLayout):
         self.in_play = False
         self.paused = False
 
-        # Input state from TouchControls
         self.move_x = 0.0
         self.move_y = 0.0
         self.sprinting = False
 
-        # Profiler state
         self._fps_smooth = 60.0
         self._last_update_ms = 0.0
         self._last_draw_ms = 0.0
@@ -136,18 +129,17 @@ class MemoriasRoot(FloatLayout):
         self._loop_event = None
         self._player_proxy = _RenderProxy(w=32.0, h=32.0, texture=self.assets.get("player_idle_0"))
 
-        # WorldRenderer layer (OpenGL ES 2)
         self.renderer = WorldRenderer(
             tile_size=self.tile_size,
             base_view_height=360.0,
             y_down=True,
-            max_bakes_per_frame=3,
+            max_bakes_per_frame=2,
             max_cached_chunks=48,
         )
-        self.add_widget(self.renderer)
+        host.clear_widgets()
+        host.add_widget(self.renderer)
         self._load_zone_map("citadel")
 
-        # UI layer
         callbacks = UICallbacks(
             on_move=self._on_move,
             on_action=self._on_action,
@@ -171,12 +163,11 @@ class MemoriasRoot(FloatLayout):
             on_quit=self._on_quit,
         )
         self.ui = UIManager(callbacks=callbacks)
-        self.add_widget(self.ui)
+        host.add_widget(self.ui)
         self.ui.show_main_menu()
 
         self._restart_loop()
 
-    # ------------------------------------------------------------------ loop
     def _target_fps(self) -> int:
         try:
             fps = int(self.settings.get("target_fps", 60))
@@ -193,17 +184,17 @@ class MemoriasRoot(FloatLayout):
     def _load_zone_map(self, zone_id: str) -> None:
         self.current_zone = zone_id
         tiles = _build_zone_tiles(zone_id, self.map_w, self.map_h)
+        # Do NOT prebake FBOs synchronously here; let render() bake lazily on active GL frames.
         self.renderer.set_zone(
             zone_id=zone_id,
             tiles=tiles,
             tile_textures=self.tile_textures,
-            prebake_around=(self.map_origin_x, self.map_origin_y),
+            prebake_around=None,
         )
 
-    # ------------------------------------------------------------------ input callbacks
     def _on_move(self, dx: float, dy: float, sprinting: bool) -> None:
         self.move_x = float(dx)
-        self.move_y = float(-dy)  # Kivy joystick Y-up -> world Y-down
+        self.move_y = float(-dy)
         self.sprinting = bool(sprinting)
 
     def _on_action(self, action: str, pressed: bool) -> None:
@@ -235,12 +226,11 @@ class MemoriasRoot(FloatLayout):
             except Exception:
                 traceback.print_exc()
 
-    # ------------------------------------------------------------------ flow callbacks
     def _on_start_new_game(self, hero_id: str, difficulty_id: str) -> None:
         try:
-            cls = PlayerClass(str(hero_id).lower())
+            cls = self._PlayerClass(str(hero_id).lower())
         except Exception:
-            cls = PlayerClass.KNIGHT
+            cls = self._PlayerClass.KNIGHT
         self.core.new_game(cls)
         self.in_play = True
         self.paused = False
@@ -254,7 +244,7 @@ class MemoriasRoot(FloatLayout):
             slot_id = self.storage.get_active_slot()
             slot = self.storage.load_slot(slot_id)
             if slot and isinstance(slot.get("core"), dict):
-                self.core = GameCore.from_save_dict(slot["core"])
+                self.core = self._GameCore.from_save_dict(slot["core"])
                 self.in_play = True
                 self.paused = False
                 self._load_zone_map(self.core.player.region or "citadel")
@@ -283,7 +273,7 @@ class MemoriasRoot(FloatLayout):
         try:
             slot = self.storage.load_slot(slot_id)
             if slot and isinstance(slot.get("core"), dict):
-                self.core = GameCore.from_save_dict(slot["core"])
+                self.core = self._GameCore.from_save_dict(slot["core"])
                 self.in_play = True
                 self.paused = False
                 self._load_zone_map(self.core.player.region or "citadel")
@@ -380,11 +370,11 @@ class MemoriasRoot(FloatLayout):
         if self.in_play:
             self._on_save_slot(self.storage.get_active_slot())
 
-    # ------------------------------------------------------------------ main tick
     def _to_proxies(self, items: List[Any], tex_key: str, size: float = 28.0) -> List[_RenderProxy]:
         tex = self.assets.get(tex_key)
         ox, oy = self.map_origin_x, self.map_origin_y
         out: List[_RenderProxy] = []
+        cast_sh = bool(self.settings.get("shadows", False))
         for it in items:
             out.append(
                 _RenderProxy(
@@ -393,7 +383,7 @@ class MemoriasRoot(FloatLayout):
                     w=size,
                     h=size,
                     texture=tex,
-                    cast_shadow=bool(self.settings.get("shadows", False)),
+                    cast_shadow=cast_sh,
                 )
             )
         return out
@@ -474,9 +464,19 @@ class MemoriasApp(App):
     def build(self) -> FloatLayout:
         if platform == "android":
             Window.fullscreen = "auto"
+        self._host = FloatLayout()
+        self._loading_lbl = Label(text="Loading Memorias...", font_size="18sp")
+        self._host.add_widget(self._loading_lbl)
+        self._controller = None
+        return self._host
+
+    def on_start(self) -> None:
+        # Defer all OpenGL ES 2 Texture / FBO creation until after window is mapped.
+        Clock.schedule_once(self._boot_game, 0.15)
+
+    def _boot_game(self, _dt: float) -> None:
         try:
-            self._root = MemoriasRoot(app=self)
-            return self._root
+            self._controller = MemoriasGameController(app=self, host=self._host)
         except Exception:
             tb = traceback.format_exc()
             print(tb)
@@ -486,23 +486,21 @@ class MemoriasApp(App):
                     fh.write(tb)
             except Exception:
                 pass
-            # Show readable crash message instead of instantly closing
-            box = FloatLayout()
-            box.add_widget(
+            self._host.clear_widgets()
+            self._host.add_widget(
                 Label(
                     text=f"Memorias Startup Error:\n{tb[-1200:]}",
-                    font_size="12sp",
+                    font_size="11sp",
                     halign="left",
                     valign="top",
-                    text_size=(Window.width * 0.9, Window.height * 0.9),
+                    text_size=(max(200, Window.width * 0.92), max(200, Window.height * 0.92)),
                 )
             )
-            return box
 
     def on_pause(self) -> bool:
         try:
-            if hasattr(self, "_root") and hasattr(self._root, "auto_save"):
-                self._root.auto_save()
+            if self._controller is not None:
+                self._controller.auto_save()
         except Exception:
             pass
         return True
