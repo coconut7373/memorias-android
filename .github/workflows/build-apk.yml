@@ -7,14 +7,32 @@ on:
 
 jobs:
   build-android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Create Buildozer patch script (skip RC build-tools)
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install system dependencies for Buildozer
         run: |
-          cat << 'EOF' > fix_buildozer.py
+          sudo apt-get update
+          sudo apt-get install -y \
+            git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev \
+            libssl-dev automake gettext libltdl-dev
+
+      - name: Install Buildozer and Cython
+        run: |
+          pip install --upgrade pip
+          pip install buildozer cython packaging
+
+      - name: Patch Buildozer (skip RC build-tools like 38.0.0-rc2)
+        run: |
+          python3 - << 'EOF'
           import pathlib
           import re
           import buildozer.targets.android as android_target
@@ -22,7 +40,6 @@ jobs:
           p = pathlib.Path(android_target.__file__)
           text = p.read_text(encoding="utf-8")
 
-          # Skip release-candidate build-tools (e.g. 38.0.0-rc2 -> 38.0.0rc2 bug)
           new_text, count = re.subn(
               r"(?m)^([ \t]*)(if [^\n]*['\"]build-tools;['\"][^\n]*:\s*\n[ \t]*continue)",
               r"\1\2\n\1if '-rc' in line.lower():\n\1    continue",
@@ -35,14 +52,13 @@ jobs:
           EOF
 
       - name: Build APK with Buildozer
-        uses: ArtemSBulgakov/buildozer-action@v1
-        id: buildozer
-        with:
-          command: python3 fix_buildozer.py; buildozer android debug
-          buildozer_version: stable
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          yes | buildozer android debug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Memorias-debug-apk
-          path: ${{ steps.buildozer.outputs.filename }}
+          path: bin/*.apk
