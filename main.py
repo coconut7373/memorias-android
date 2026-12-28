@@ -1,337 +1,515 @@
-"""Memorias - entry point.
+"""Memorias (Kivy OpenGL ES 2 port) — main entry point.
 
-A 2D top-down action RPG rendered, scored and voiced entirely in code.
-Every pixel, icon, sound effect and ambient bed is generated at runtime;
-the repository ships with no external asset files.
+Wires together:
+  - storage.py        (StorageManager: atomic JSON settings & save slots)
+  - assets.py         (AssetManager: procedural GPU textures / optional atlas)
+  - world_renderer.py (WorldRenderer: chunked OpenGL ES 2 GPU tile/entity renderer)
+  - game_core.py      (GameCore: pure Python gameplay, AI, combat, boss, NPCs)
+  - ui_kivy.py        (UIManager: Main Menu, Hero Select, HUD, TouchControls, Modals)
 
-Usage:
-    python main.py            (from the project folder)
-    python main.py --help     (prints controls and exits)
+Zero Pygame imports — built strictly for Android Kivy APK builds via Buildozer.
 """
+from __future__ import annotations
+
 import os
-import sys
+import time
 import traceback
+from typing import Any, Dict, List, Optional
 
-CONTROLS = """MEMORIAS - CONTROLS
---------------------
-Title screen
-  A / D or Left / Right     choose class (Knight, Mage, Ranger)
-  W / S or Up / Down        choose difficulty (Story, Normal, Heroic)
-  Enter / Space             begin a new journey
-  C                         continue from the last campfire save
-  O or F2                   open the live Graphics & Audio settings drawer
-  Esc                       quit
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.label import Label
+from kivy.utils import platform
 
-Exploration
-  WASD / Arrow keys         move
-  Shift (Left / Right)      sprint (uses stamina, brief regen delay)
-  Space                     dash (brief invulnerability, afterimages)
-  F                         interact (talk, rest, attune, open, take relic)
-  I or Tab                  satchel / inventory
-  O or F2                   live Graphics & Audio settings drawer
-  M                         mute / unmute audio (saved to settings.json)
-  Esc                       pause menu
-  F3                        toggle debug overlay
-  F5 / F9                   quick save / quick load (while playing)
-
-Combat
-  Left mouse button         attack (tap)
-  hold Left mouse >= 0.4s   charge, release for a heavy attack
-  Right mouse button        timed parry (tap) / hold to block
-  Q                         signature skill 1
-  E                         signature skill 2
-  1 2 3 4                   use quick-slot consumables
-
-Menus
-  Mouse                     click buttons, cards, rows, sliders and waystones
-  W / S, Enter, Esc         pause menu navigation
-  O or F2                   open settings from the pause menu
-  1 / 2 / 3                 choose a boon on level-up; upgrade rows at Dorn's forge
-  1 - 5                     buy wares from Ilya
-  1 - 9                     travel between attuned waystones
-
-Settings drawer
-  Tab                       switch between Graphics and Audio tabs
-  Mouse click / drag        toggle options, cycle lighting and presets, drag sliders
-  Mouse wheel over slider   fine-tune volume or screen shake
-  R                         reset graphics, audio and preset to defaults
-  Esc or CLOSE              close the drawer (does not leave the pause menu)
-  Presets                   Low / Medium / High / Ultra Max (any tweak becomes Custom)
-"""
+from assets import AssetManager
+from game_core import GameCore, GamePhase, PlayerClass
+from storage import StorageManager
+from ui_kivy import UICallbacks, UIManager
+from world_renderer import WorldRenderer
 
 
-def _bootstrap_path():
-    """Make sure sibling modules (engine, sprites, ui, ...) are importable."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here and here not in sys.path:
-        sys.path.insert(0, here)
-
-
-def _enable_windows_dpi_awareness():
-    """Enable per-monitor DPI awareness on Windows before SDL/pygame initializes.
-
-    Prevents Windows DPI scaling (e.g. 125%/150%) from reporting a shrunken
-    logical desktop (such as 1280x720 on a 1920x1080 panel) or clamping mouse
-    coordinates to only a fraction of a fullscreen window.
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        os.environ.setdefault("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2")
-    except Exception:
-        pass
-    try:
-        import ctypes
-        if getattr(ctypes, "windll", None) is None:
-            return
-        try:
-            # PROCESS_PER_MONITOR_DPI_AWARE = 2
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-            return
-        except Exception:
-            pass
-        try:
-            # PROCESS_SYSTEM_DPI_AWARE = 1
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            return
-        except Exception:
-            pass
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-    except Exception:
-        pass
-
-
-
-def _is_android():
-    return "ANDROID_ARGUMENT" in os.environ or "ANDROID_PRIVATE" in os.environ
-
-
-def _open_boot_display(pygame):
-    """Open the Pygame window immediately from settings.json before heavy imports/builds."""
-    import json
-    w, h = 1280, 720
-    mode = "borderless"
-    vsync = True
-    vi = False
-    scale_filter = "crisp"
-    preset = "low"
-    try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        sp = os.path.join(here, "settings.json")
-        if os.path.exists(sp):
-            with open(sp, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                preset = str(data.get("preset", "low")).lower()
-                gfx = data.get("graphics") or data.get("gfx") or data
-            else:
-                gfx = {}
-            if isinstance(gfx, dict):
-                mode = str(gfx.get("display_mode", "borderless"))
-                vsync = bool(gfx.get("vsync", True))
-                scale_filter = str(gfx.get("scale_filter", "crisp")).lower()
-                res = str(gfx.get("resolution", "1280x720"))
-                if "x" in res:
-                    rw, rh = res.lower().split("x", 1)
-                    w, h = max(640, int(rw)), max(360, int(rh))
-            lang = str(data.get("lang", gfx.get("language", "en") if isinstance(gfx, dict) else "en")).lower()
-            vi = lang.startswith("vi")
-    except Exception:
-        pass
-    try:
-        os.environ["SDL_HINT_RENDER_SCALE_QUALITY"] = "1" if scale_filter == "smooth" else "0"
-        if _is_android():
-            os.environ.setdefault("SDL_HINT_ACCELEROMETER_AS_JOYSTICK", "0")
-    except Exception:
-        pass
-    try:
-        fn = getattr(pygame.display, "get_desktop_sizes", None)
-        if callable(fn):
-            sizes = fn()
-            if sizes and len(sizes) > 0:
-                dw, dh = int(sizes[0][0]), int(sizes[0][1])
-                if dw >= 640 and dh >= 360 and mode in ("borderless", "fullscreen"):
-                    w, h = dw, dh
-    except Exception:
-        pass
-    if mode == "fullscreen":
-        flags = getattr(pygame, "FULLSCREEN", 0)
-    elif mode == "borderless":
-        flags = getattr(pygame, "NOFRAME", 0)
+def _build_zone_tiles(zone_id: str, w: int = 48, h: int = 36) -> List[List[str]]:
+    """Generate a lightweight playable tile grid for the active zone."""
+    tiles: List[List[str]] = []
+    if zone_id == "highland":
+        base_a, base_b, path_t, wall_t = "tile_grass", "tile_sand", "tile_path", "tile_wall"
+    elif zone_id == "mirewood":
+        base_a, base_b, path_t, wall_t = "tile_dirt", "tile_grass_alt", "tile_water", "tile_wall"
     else:
-        flags = getattr(pygame, "RESIZABLE", 0)
-    if _is_android():
-        vsync = False
-        flags = getattr(pygame, "FULLSCREEN", 0)
-        try:
-            info = pygame.display.Info()
-            if info.current_w >= 320 and info.current_h >= 240:
-                w, h = int(info.current_w), int(info.current_h)
-        except Exception:
-            w, h = 854, 480
-    disp = None
-    gpu_mode = "SW"
-    try:
-        if _is_android():
-            disp = pygame.display.set_mode((w, h), flags)
-        else:
-            disp = pygame.display.set_mode((w, h), flags, vsync=1 if vsync else 0)
-    except Exception:
-        try:
-            fb_flags = getattr(pygame, "FULLSCREEN", 0) if _is_android() else flags
-            disp = pygame.display.set_mode((w, h), fb_flags)
-        except Exception:
-            try:
-                disp = pygame.display.set_mode((854, 480) if _is_android() else (1280, 720),
-                                               getattr(pygame, "FULLSCREEN", 0) if _is_android() else getattr(pygame, "RESIZABLE", 0))
-            except Exception:
-                disp = None
-    os.environ["MEMORIAS_GPU_MODE"] = gpu_mode
-    if disp is not None:
-        try:
-            pygame.display.set_caption("Memorias - Echoes of the Hollow King")
-            disp.fill((5, 5, 7))
-            pygame.event.pump()
-            pygame.display.flip()
-        except Exception:
-            pass
-    return disp, vi
+        base_a, base_b, path_t, wall_t = "tile_stone", "tile_grass_alt", "tile_path", "tile_wall"
+
+    cx, cy = w // 2, h // 2
+    for y in range(h):
+        row: List[str] = []
+        for x in range(w):
+            if x == 0 or y == 0 or x == w - 1 or y == h - 1:
+                row.append(wall_t)
+            elif abs(x - cx) <= 1 or abs(y - cy) <= 1:
+                row.append(path_t)
+            elif (x * 7 + y * 13) % 5 == 0:
+                row.append(base_b)
+            else:
+                row.append(base_a)
+        tiles.append(row)
+    return tiles
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if any(a in ("-h", "--help", "/?", "help") for a in argv):
-        print(CONTROLS)
-        return 0
-    restarted = "--restarted" in argv
-    resume_save = "--resume-save" in argv
-    _bootstrap_path()
-    _enable_windows_dpi_awareness()
-    try:
-        import pygame
-    except Exception as exc:
-        print("Memorias needs pygame-ce to run.")
-        print("Install it with:  pip install pygame-ce")
-        print("Details: %s: %s" % (type(exc).__name__, exc))
-        return 1
-    # Step 1: Init SDL/Pygame and open the window IMMEDIATELY so Windows never shows a busy cursor.
-    try:
-        _rate = 22050 if _is_android() else 44100
-        _buf = 2048 if _is_android() else 512
-        pygame.mixer.pre_init(_rate, -16, 2, _buf)
-    except Exception:
-        pass
-    try:
-        pygame.init()
-    except Exception:
-        pass
-    boot_disp, boot_vi = _open_boot_display(pygame)
-    try:
-        pygame.event.pump()
-        from engine import Game
-        from sprites import icon
-        from ui import LoadingScreen
-    except Exception:
-        print("Could not import the Memorias game modules (engine.py, sprites.py, ui.py, ...).")
-        traceback.print_exc()
-        return 1
-    try:
-        pygame.display.set_caption("Memorias - Echoes of the Hollow King")
-        pygame.display.set_icon(icon("relic_ash", 32))
-    except Exception:
-        pass
-    # Draw frame 1 of LoadingScreen IMMEDIATELY before any heavy world/sprite/audio work.
-    ls = LoadingScreen()
-    ls.start(
-        title="MEMORIAS",
-        subtitle="Tiếng vọng của Vua Rỗng" if boot_vi else "Echoes of the Hollow King",
-        dur=0.35 if (restarted or resume_save) else 1.0,
-        kind="boot",
-        vi=boot_vi,
-        indeterminate=True,
-    )
-    if boot_disp is not None:
-        try:
-            pygame.event.pump()
-            ls.draw(boot_disp, vi=boot_vi)
-            pygame.display.flip()
-        except Exception:
-            pass
-    print("Memorias - loading the ruined citadel...")
-    try:
-        game = Game(deferred_boot=True, display_surface=boot_disp)
-        if restarted:
-            game._was_restarted = True
-        ok = game.run_boot_loader(
-            loading_screen=ls,
-            min_duration=0.35 if (restarted or resume_save) else 1.0,
-            fps=60,
+class _RenderProxy:
+    """Lightweight adapter mapping game_core entities to WorldRenderer attributes."""
+
+    __slots__ = ("x", "y", "w", "h", "texture", "color", "flip_x", "cast_shadow", "z_bias")
+
+    def __init__(
+        self,
+        x: float = 0.0,
+        y: float = 0.0,
+        w: float = 28.0,
+        h: float = 28.0,
+        texture: Any = None,
+        color: Any = None,
+        flip_x: bool = False,
+        cast_shadow: bool = True,
+        z_bias: float = 0.0,
+    ) -> None:
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.texture = texture
+        self.color = color
+        self.flip_x = flip_x
+        self.cast_shadow = cast_shadow
+        self.z_bias = z_bias
+
+
+class MemoriasRoot(FloatLayout):
+    """Root widget hosting the GPU WorldRenderer beneath the lightweight UIManager."""
+
+    def __init__(self, app: "MemoriasApp", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.app = app
+        self.storage = StorageManager()
+        self.settings: Dict[str, Any] = self.storage.load_settings()
+
+        self.assets = AssetManager()
+        self.assets.load_all()
+
+        self.tile_size = 32
+        self.map_w = 48
+        self.map_h = 36
+        self.map_origin_x = (self.map_w * self.tile_size) * 0.5
+        self.map_origin_y = (self.map_h * self.tile_size) * 0.5
+
+        self.tile_textures = {
+            k: self.assets.get(k)
+            for k in (
+                "tile_grass",
+                "tile_grass_alt",
+                "tile_dirt",
+                "tile_stone",
+                "tile_wall",
+                "tile_water",
+                "tile_sand",
+                "tile_wood_floor",
+                "tile_path",
+            )
+            if self.assets.has(k)
+        }
+
+        self.core = GameCore()
+        self.current_zone = "citadel"
+        self.in_play = False
+        self.paused = False
+
+        # Input state from TouchControls
+        self.move_x = 0.0
+        self.move_y = 0.0
+        self.sprinting = False
+
+        # Profiler state
+        self._fps_smooth = 60.0
+        self._last_update_ms = 0.0
+        self._last_draw_ms = 0.0
+        self._last_ui_ms = 0.0
+        self._loop_event = None
+        self._player_proxy = _RenderProxy(w=32.0, h=32.0, texture=self.assets.get("player_idle_0"))
+
+        # WorldRenderer layer (OpenGL ES 2)
+        self.renderer = WorldRenderer(
+            tile_size=self.tile_size,
+            base_view_height=360.0,
+            y_down=True,
+            max_bakes_per_frame=3,
+            max_cached_chunks=48,
         )
-        if not ok and getattr(game, "_quit", False):
-            return 0
-        if resume_save:
-            try:
-                loaded = game.load_game()
-                if loaded and hasattr(game, "notify"):
-                    game.notify("Đã áp dụng cài đặt mới & tiếp tục ván chơi", (140, 232, 198), 2.8)
-                elif hasattr(game, "notify"):
-                    game.notify("Đã áp dụng cài đặt mới thành công", (140, 232, 198), 2.5)
-            except Exception:
-                pass
-        elif restarted and hasattr(game, "notify"):
-            try:
-                game.notify("Đã áp dụng cài đặt mới thành công", (140, 232, 198), 2.5)
-            except Exception:
-                pass
-    except Exception:
-        print("Memorias could not start the display or world.")
-        print("Make sure pygame-ce is installed and a display is available.")
-        traceback.print_exc()
-        return 1
-    try:
-        game.run()
-    except KeyboardInterrupt:
-        print("\nMemorias closed.")
-    except Exception:
-        print("Memorias hit an unexpected error:")
-        traceback.print_exc()
-        return 1
-    finally:
+        self.add_widget(self.renderer)
+        self._load_zone_map("citadel")
+
+        # UI layer
+        callbacks = UICallbacks(
+            on_move=self._on_move,
+            on_action=self._on_action,
+            on_quick_slot=self._on_quick_slot,
+            on_start_new_game=self._on_start_new_game,
+            on_continue=self._on_continue,
+            on_pause_toggle=self._on_pause_toggle,
+            on_save_slot=self._on_save_slot,
+            on_load_slot=self._on_load_slot,
+            on_delete_slot=self._on_delete_slot,
+            on_settings_change=self._on_settings_change,
+            on_dialogue_close=self._on_dialogue_close,
+            on_boon_pick=self._on_boon_pick,
+            on_item_action=self._on_item_action,
+            on_shop_buy=self._on_shop_buy,
+            on_shop_sell=self._on_shop_sell,
+            on_blacksmith_upgrade=self._on_blacksmith_upgrade,
+            on_waystone_travel=self._on_waystone_travel,
+            on_return_main_menu=self._on_return_main_menu,
+            on_retry=self._on_retry,
+            on_quit=self._on_quit,
+        )
+        self.ui = UIManager(callbacks=callbacks)
+        self.add_widget(self.ui)
+        self.ui.show_main_menu()
+
+        self._restart_loop()
+
+    # ------------------------------------------------------------------ loop
+    def _target_fps(self) -> int:
         try:
-            game.audio.stop()
+            fps = int(self.settings.get("target_fps", 60))
+            return 30 if fps <= 30 else 60
         except Exception:
-            pass
+            return 60
+
+    def _restart_loop(self) -> None:
+        if self._loop_event is not None:
+            self._loop_event.cancel()
+        interval = 1.0 / float(self._target_fps())
+        self._loop_event = Clock.schedule_interval(self._tick, interval)
+
+    def _load_zone_map(self, zone_id: str) -> None:
+        self.current_zone = zone_id
+        tiles = _build_zone_tiles(zone_id, self.map_w, self.map_h)
+        self.renderer.set_zone(
+            zone_id=zone_id,
+            tiles=tiles,
+            tile_textures=self.tile_textures,
+            prebake_around=(self.map_origin_x, self.map_origin_y),
+        )
+
+    # ------------------------------------------------------------------ input callbacks
+    def _on_move(self, dx: float, dy: float, sprinting: bool) -> None:
+        self.move_x = float(dx)
+        self.move_y = float(-dy)  # Kivy joystick Y-up -> world Y-down
+        self.sprinting = bool(sprinting)
+
+    def _on_action(self, action: str, pressed: bool) -> None:
+        if not self.in_play or self.paused:
+            return
         try:
-            pygame.quit()
-        except Exception:
-            pass
-    if getattr(game, "_restart_requested", False):
-        try:
-            from engine import launch_restart_process
-            launch_restart_process(resume_save=bool(getattr(game, "_restart_resume_save", False)))
+            if action == "attack" and pressed:
+                self.core.basic_attack()
+            elif action == "dash" and pressed:
+                self.core.start_dash(self.move_x, self.move_y)
+            elif action == "parry":
+                if pressed:
+                    self.core.begin_parry()
+                else:
+                    self.core.end_parry()
+            elif action == "skill_q" and pressed:
+                self.core.use_skill_q()
+            elif action == "skill_e" and pressed:
+                self.core.use_skill_e()
+            elif action == "interact" and pressed:
+                self.core.try_interact()
         except Exception:
             traceback.print_exc()
-    return 0
+
+    def _on_quick_slot(self, index: int) -> None:
+        if self.in_play and not self.paused:
+            try:
+                self.core.use_quick_slot(index)
+            except Exception:
+                traceback.print_exc()
+
+    # ------------------------------------------------------------------ flow callbacks
+    def _on_start_new_game(self, hero_id: str, difficulty_id: str) -> None:
+        try:
+            cls = PlayerClass(str(hero_id).lower())
+        except Exception:
+            cls = PlayerClass.KNIGHT
+        self.core.new_game(cls)
+        self.in_play = True
+        self.paused = False
+        self.move_x = 0.0
+        self.move_y = 0.0
+        self._load_zone_map(self.core.player.region or "citadel")
+        self.ui.show_play()
+
+    def _on_continue(self) -> None:
+        try:
+            slot_id = self.storage.get_active_slot()
+            slot = self.storage.load_slot(slot_id)
+            if slot and isinstance(slot.get("core"), dict):
+                self.core = GameCore.from_save_dict(slot["core"])
+                self.in_play = True
+                self.paused = False
+                self._load_zone_map(self.core.player.region or "citadel")
+                self.ui.show_play()
+                return
+        except Exception:
+            traceback.print_exc()
+        self.ui.open_modal("saves")
+
+    def _on_pause_toggle(self, paused: bool) -> None:
+        self.paused = bool(paused)
+
+    def _on_save_slot(self, slot_id: int) -> None:
+        try:
+            payload = {
+                "core": self.core.to_save_dict(),
+                "region": self.core.player.region,
+                "level": self.core.player.level,
+                "hero": self.core.player.player_class.value,
+            }
+            self.storage.save_slot(payload, slot_id=slot_id, set_active=True)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_load_slot(self, slot_id: int) -> None:
+        try:
+            slot = self.storage.load_slot(slot_id)
+            if slot and isinstance(slot.get("core"), dict):
+                self.core = GameCore.from_save_dict(slot["core"])
+                self.in_play = True
+                self.paused = False
+                self._load_zone_map(self.core.player.region or "citadel")
+                self.ui.close_modal()
+                self.ui.show_play()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_delete_slot(self, slot_id: int) -> None:
+        try:
+            self.storage.delete_slot(slot_id)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_settings_change(self, new_settings: Dict[str, Any]) -> None:
+        try:
+            self.settings.update(new_settings)
+            self.storage.save_settings(self.settings)
+            self._restart_loop()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_dialogue_close(self) -> None:
+        try:
+            self.core.close_modal()
+        except Exception:
+            pass
+
+    def _on_boon_pick(self, boon_id: str) -> None:
+        try:
+            self.core.apply_boon(boon_id)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_item_action(self, action: str, item_id: str) -> None:
+        try:
+            inv = self.core.player.inventory
+            if action == "equip":
+                inv.equip(item_id)
+            elif action == "drop":
+                inv.remove(item_id, 1)
+            elif action == "use":
+                for i, qid in enumerate(inv.quick_slots):
+                    if qid == item_id:
+                        self.core.use_quick_slot(i)
+                        break
+        except Exception:
+            traceback.print_exc()
+
+    def _on_shop_buy(self, item_id: str) -> None:
+        try:
+            self.core.buy_item(item_id, 1)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_shop_sell(self, item_id: str) -> None:
+        try:
+            self.core.sell_item(item_id, 1)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_blacksmith_upgrade(self, item_id: str) -> None:
+        try:
+            self.core.upgrade_equipment(item_id)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_waystone_travel(self, waystone_id: str) -> None:
+        try:
+            self.core.fast_travel(waystone_id)
+            if self.core.player.region != self.current_zone:
+                self._load_zone_map(self.core.player.region)
+            self.ui.close_modal()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_return_main_menu(self) -> None:
+        self.in_play = False
+        self.paused = False
+        self.ui.close_modal()
+        self.ui.show_main_menu()
+
+    def _on_retry(self) -> None:
+        try:
+            self.core.respawn_player()
+            self.ui.close_modal()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_quit(self) -> None:
+        self.app.stop()
+
+    def auto_save(self) -> None:
+        if self.in_play:
+            self._on_save_slot(self.storage.get_active_slot())
+
+    # ------------------------------------------------------------------ main tick
+    def _to_proxies(self, items: List[Any], tex_key: str, size: float = 28.0) -> List[_RenderProxy]:
+        tex = self.assets.get(tex_key)
+        ox, oy = self.map_origin_x, self.map_origin_y
+        out: List[_RenderProxy] = []
+        for it in items:
+            out.append(
+                _RenderProxy(
+                    x=ox + float(getattr(it, "x", 0.0)),
+                    y=oy + float(getattr(it, "y", 0.0)),
+                    w=size,
+                    h=size,
+                    texture=tex,
+                    cast_shadow=bool(self.settings.get("shadows", False)),
+                )
+            )
+        return out
+
+    def _tick(self, dt: float) -> None:
+        dt = min(max(dt, 0.001), 0.05)
+        self._fps_smooth = self._fps_smooth * 0.9 + (1.0 / dt) * 0.1
+
+        t0 = time.perf_counter()
+        if self.in_play and not self.paused:
+            try:
+                self.core.update(dt, self.move_x, self.move_y)
+                if self.core.player.region and self.core.player.region != self.current_zone:
+                    self._load_zone_map(self.core.player.region)
+            except Exception:
+                traceback.print_exc()
+        self._last_update_ms = (time.perf_counter() - t0) * 1000.0
+
+        t1 = time.perf_counter()
+        if self.in_play:
+            try:
+                p = self.core.player
+                px = self.map_origin_x + float(p.x)
+                py = self.map_origin_y + float(p.y)
+                self._player_proxy.x = px
+                self._player_proxy.y = py
+                self._player_proxy.cast_shadow = bool(self.settings.get("shadows", False))
+
+                enemies = self._to_proxies(self.core.get_active_enemies(), "enemy_slime_0", 28.0)
+                npcs = self._to_proxies(self.core.get_active_npcs(), "npc_elder", 28.0)
+                inters = self._to_proxies(self.core.get_active_interactables(), "prop_chest_closed", 26.0)
+
+                self.renderer.render(
+                    cam_x=px,
+                    cam_y=py,
+                    player=self._player_proxy,
+                    enemies=enemies,
+                    npcs=npcs,
+                    interactables=inters,
+                    chests=(),
+                    portals=(),
+                    props=(),
+                )
+            except Exception:
+                traceback.print_exc()
+        self._last_draw_ms = (time.perf_counter() - t1) * 1000.0
+
+        t2 = time.perf_counter()
+        try:
+            if self.in_play:
+                p = self.core.player
+                self.ui.hud.update_stats(
+                    hp=float(p.hp),
+                    max_hp=float(max(1.0, p.max_hp)),
+                    stamina=float(p.stamina),
+                    max_stamina=float(max(1.0, p.max_stamina)),
+                    xp=float(p.xp),
+                    max_xp=float(max(1.0, p.xp_to_next)),
+                    level=int(p.level),
+                    hero_name=p.player_class.value,
+                    gold=int(p.gold),
+                )
+            self.ui.tick(
+                dt=dt,
+                fps=self._fps_smooth,
+                update_ms=self._last_update_ms,
+                draw_ms=self._last_draw_ms,
+                ui_ms=self._last_ui_ms,
+            )
+        except Exception:
+            traceback.print_exc()
+        self._last_ui_ms = (time.perf_counter() - t2) * 1000.0
 
 
-def _write_crash_log(tb_text):
-    try:
-        base = os.environ.get("ANDROID_PRIVATE") or os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(base, "crash_log.txt")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(tb_text)
-    except Exception:
+class MemoriasApp(App):
+    title = "Memorias"
+
+    def build(self) -> FloatLayout:
+        if platform == "android":
+            Window.fullscreen = "auto"
+        try:
+            self._root = MemoriasRoot(app=self)
+            return self._root
+        except Exception:
+            tb = traceback.format_exc()
+            print(tb)
+            try:
+                os.makedirs(self.user_data_dir, exist_ok=True)
+                with open(os.path.join(self.user_data_dir, "crash_log.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(tb)
+            except Exception:
+                pass
+            # Show readable crash message instead of instantly closing
+            box = FloatLayout()
+            box.add_widget(
+                Label(
+                    text=f"Memorias Startup Error:\n{tb[-1200:]}",
+                    font_size="12sp",
+                    halign="left",
+                    valign="top",
+                    text_size=(Window.width * 0.9, Window.height * 0.9),
+                )
+            )
+            return box
+
+    def on_pause(self) -> bool:
+        try:
+            if hasattr(self, "_root") and hasattr(self._root, "auto_save"):
+                self._root.auto_save()
+        except Exception:
+            pass
+        return True
+
+    def on_resume(self) -> None:
         pass
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception:
-        _tb = traceback.format_exc()
-        _write_crash_log(_tb)
-        print(_tb)
-        sys.exit(1)
+    MemoriasApp().run()
