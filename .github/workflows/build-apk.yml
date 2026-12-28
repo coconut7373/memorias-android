@@ -7,45 +7,42 @@ on:
 
 jobs:
   build-android:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
-
-      - name: Install system dependencies
+      - name: Create Buildozer patch script (skip RC build-tools)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+          cat << 'EOF' > fix_buildozer.py
+          import pathlib
+          import re
+          import buildozer.targets.android as android_target
 
-      - name: Install Buildozer and Cython
-        run: |
-          pip install --upgrade pip
-          pip install "cython==0.29.36" buildozer
-          python - << 'EOF'
-          import buildozer, os, re
-          p = os.path.join(os.path.dirname(buildozer.__file__), "targets", "android.py")
-          txt = open(p, encoding="utf-8").read()
-          new_txt = re.sub(
-              r"(build-tools;[^\"]*?str\([^)]+\))",
-              r'\1.replace("rc", "-rc")',
-              txt,
+          p = pathlib.Path(android_target.__file__)
+          text = p.read_text(encoding="utf-8")
+
+          # Skip release-candidate build-tools (e.g. 38.0.0-rc2 -> 38.0.0rc2 bug)
+          new_text, count = re.subn(
+              r"(?m)^([ \t]*)(if [^\n]*['\"]build-tools;['\"][^\n]*:\s*\n[ \t]*continue)",
+              r"\1\2\n\1if '-rc' in line.lower():\n\1    continue",
+              text,
           )
-          if new_txt != txt:
-              open(p, "w", encoding="utf-8").write(new_txt)
-              print("Patched build-tools rc hyphen bug in", p)
+          if count == 0:
+              raise SystemExit(f"WARNING: Pattern not found in {p}")
+          p.write_text(new_text, encoding="utf-8")
+          print(f"Patched {p} ({count} match(es))")
           EOF
 
-      - name: Build APK
-        run: |
-          buildozer -v android debug
+      - name: Build APK with Buildozer
+        uses: ArtemSBulgakov/buildozer-action@v1
+        id: buildozer
+        with:
+          command: python3 fix_buildozer.py; buildozer android debug
+          buildozer_version: stable
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Memorias-debug-apk
-          path: bin/*.apk
+          path: ${{ steps.buildozer.outputs.filename }}
