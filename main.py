@@ -143,6 +143,9 @@ def _open_boot_display(pygame):
         pass
     try:
         os.environ["SDL_HINT_RENDER_SCALE_QUALITY"] = "1" if scale_filter == "smooth" else "0"
+        if _is_android():
+            os.environ.setdefault("SDL_HINT_RENDER_DRIVER", "opengles2")
+            os.environ.setdefault("SDL_HINT_ACCELEROMETER_AS_JOYSTICK", "0")
     except Exception:
         pass
     try:
@@ -170,18 +173,24 @@ def _open_boot_display(pygame):
             w, h = 854, 480
         flags = getattr(pygame, "FULLSCREEN", 0) | scaled_flag
     disp = None
+    gpu_mode = "SW"
     try:
         disp = pygame.display.set_mode((w, h), flags, vsync=1 if vsync else 0)
+        if _is_android() and (flags & getattr(pygame, "SCALED", 0)):
+            gpu_mode = "SCALED"
     except Exception:
         try:
             fb_flags = getattr(pygame, "FULLSCREEN", 0) if _is_android() else flags
             disp = pygame.display.set_mode((w, h), fb_flags)
+            gpu_mode = "SW"
         except Exception:
             try:
                 disp = pygame.display.set_mode((854, 480) if _is_android() else (1280, 720),
                                                getattr(pygame, "FULLSCREEN", 0) if _is_android() else getattr(pygame, "RESIZABLE", 0))
+                gpu_mode = "SW"
             except Exception:
                 disp = None
+    os.environ["MEMORIAS_GPU_MODE"] = gpu_mode
     if disp is not None:
         try:
             pygame.display.set_caption("Memorias - Echoes of the Hollow King")
@@ -212,7 +221,7 @@ def main(argv=None):
     # Step 1: Init SDL/Pygame and open the window IMMEDIATELY so Windows never shows a busy cursor.
     try:
         _rate = 22050 if _is_android() else 44100
-        _buf = 1024 if _is_android() else 512
+        _buf = 2048 if _is_android() else 512
         pygame.mixer.pre_init(_rate, -16, 2, _buf)
     except Exception:
         pass

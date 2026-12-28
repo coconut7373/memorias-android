@@ -15,7 +15,7 @@ fullscreen = 1
 
 android.minapi = 26
 android.api = 34
-android.numeric_version = 2
+android.numeric_version = 3
 android.archs = arm64-v8a
 android.enable_androidx = True
 android.allow_backup = True

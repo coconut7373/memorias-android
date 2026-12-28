@@ -732,7 +732,7 @@ class Camera:
 
 # ----------------------------------------------------------------------------- procedural audio (44.1 kHz stereo synth)
 _AUDIO_RATE = 22050 if _IS_ANDROID else 44100
-_AUDIO_BUFFER = 1024 if _IS_ANDROID else 512
+_AUDIO_BUFFER = 2048 if _IS_ANDROID else 512
 _AUDIO_CHANNELS = 16
 _AUDIO_RESERVED = 3          # channels 0-2 are ambient beds; 3-15 are SFX
 _SYNTH_CACHE = {}            # rate -> {"sounds": {name: bytes}, "amb": {name: bytes}, "variants": {name: [bytes]}}
@@ -6508,6 +6508,8 @@ class Game:
 
     def burst(self, x, y, count, color, speed=120.0, life=0.4, size=3.0, grav=0.0, glow=False,
               drag=0.9, kind="spark"):
+        if _IS_ANDROID and getattr(self.settings, "preset", "low") == "low":
+            return
         col = tuple(color[:3])
         base_n = int(count)
         try:
@@ -7133,8 +7135,16 @@ class Game:
                                 p.x = g.rect.right + HITBOX_W * 0.5 + 6
         if self.state == "play":
             self._astar_budget = 2
+            _p = self.player
+            _apx = _p.x if _p is not None else 0.0
+            _apy = _p.y if _p is not None else 0.0
+            _sleep_dx = int(getattr(self, "view_w", SCREEN_W) * 0.85)
+            _sleep_dy = int(getattr(self, "view_h", SCREEN_H) * 0.85)
             for e in self.enemies:
                 if e.alive:
+                    if _IS_ANDROID and not getattr(e, "is_boss", False) and not getattr(e, "aggro", False):
+                        if abs(e.x - _apx) > _sleep_dx or abs(e.y - _apy) > _sleep_dy:
+                            continue
                     e.update(sim, self)
                 if self.state != "play":
                     break
@@ -7360,7 +7370,7 @@ class Game:
     # ---------------------------------------------------------------- rendering: actors & props
     def _screen_blit_actor(self, surf, x, y, cx, cy, sw=26, sh=9, shadow=True):
         scr = self.screen
-        if shadow:
+        if shadow and not (_IS_ANDROID and getattr(self.settings, "preset", "low") == "low"):
             ss = shadow_surf(sw, sh)
             scr.blit(ss, (int(x - cx - ss.get_width() // 2), int(y - cy - sh // 2 - 1)))
         w, h = surf.get_size()
@@ -7560,7 +7570,7 @@ class Game:
 
     def _draw_prop(self, pr, cx, cy, t):
         frames = pr.frames
-        if frames > 1 and pr.fps > 0:
+        if frames > 1 and pr.fps > 0 and not (_IS_ANDROID and getattr(self.settings, "preset", "low") == "low"):
             fr = int(t * pr.fps + (pr.x * 0.013 + pr.y * 0.017)) % frames
         else:
             fr = 0
@@ -7603,21 +7613,22 @@ class Game:
             draw_list.append((float(pr.foot_y), 0, pr.x, pr))
         vw = int(getattr(self, "view_w", SCREEN_W))
         vh = int(getattr(self, "view_h", SCREEN_H))
+        _cm = 96 if _IS_ANDROID else 240
+        _cm_npc = 96 if _IS_ANDROID else 180
         if self.state not in MENU_BG_STATES:
-            # Generous culling margins (>= 160-240 px) eliminate pop-in during look-ahead & Sprint/Dash
             for group in (self.waystones, self.campfires, self.shrines, self.chests, self.relic_pedestals, self.gates, getattr(self, 'lore_steles', ())):
                 for o in group:
-                    if cx - 240 <= o.x <= cx + vw + 240 and cy - 260 <= o.y <= cy + vh + 240:
+                    if cx - _cm <= o.x <= cx + vw + _cm and cy - _cm <= o.y <= cy + vh + _cm:
                         draw_list.append((float(o.y), 1, o.x, o))
             for n in self.npcs:
-                if cx - 180 <= n.x <= cx + vw + 180 and cy - 200 <= n.y <= cy + vh + 180:
+                if cx - _cm_npc <= n.x <= cx + vw + _cm_npc and cy - _cm_npc <= n.y <= cy + vh + _cm_npc:
                     draw_list.append((float(n.y), 2, n.x, n))
             for c in self.companions:
-                if cx - 180 <= c.x <= cx + vw + 180 and cy - 200 <= c.y <= cy + vh + 180:
+                if cx - _cm_npc <= c.x <= cx + vw + _cm_npc and cy - _cm_npc <= c.y <= cy + vh + _cm_npc:
                     draw_list.append((float(c.y), 3, c.x, c))
             fog_active = bool(self.settings.gfx.get("zone_fog", True)) and not getattr(self, "dev_nofog", False) and self.state not in MENU_BG_STATES
             for e in self.enemies:
-                if not (cx - 240 <= e.x <= cx + vw + 240 and cy - 260 <= e.y <= cy + vh + 240):
+                if not (cx - _cm <= e.x <= cx + vw + _cm and cy - _cm <= e.y <= cy + vh + _cm):
                     continue
                 if fog_active:
                     ez = self.world.zone_at(e.x, e.y)
@@ -7694,29 +7705,35 @@ class Game:
                 pygame.draw.ellipse(scr, inner, (px_s - 24, py_s - 6, 48, 14), 2)
             else:
                 obj.draw(scr, cx, cy)
-        self.culled_count = sum(1 for e in self.enemies if not (cx - 240 <= e.x <= cx + vw + 240 and cy - 260 <= e.y <= cy + vh + 240))
+        if self.debug or not _IS_ANDROID:
+            self.culled_count = sum(1 for e in self.enemies if not (cx - _cm <= e.x <= cx + vw + _cm and cy - _cm <= e.y <= cy + vh + _cm))
         self.active_count = len(draw_list)
-        # afterimages under projectiles, then FX layers (expanded 160 px culling margin)
-        vl, vt = cx - 160, cy - 160
-        vr_x, vb_y = cx + vw + 160, cy + vh + 160
-        for ai in self.afterimages:
-            if ai.active and vl <= ai.x <= vr_x and vt <= ai.y <= vb_y:
-                ai.draw(scr, cx, cy)
+        _low_and = _IS_ANDROID and getattr(self.settings, "preset", "low") == "low"
+        _skip_fx = bool(getattr(self, "_skip_secondary_fx", False))
+        _fx_m = 96 if _IS_ANDROID else 160
+        vl, vt = cx - _fx_m, cy - _fx_m
+        vr_x, vb_y = cx + vw + _fx_m, cy + vh + _fx_m
+        if not _low_and and not _skip_fx:
+            for ai in self.afterimages:
+                if ai.active and vl <= ai.x <= vr_x and vt <= ai.y <= vb_y:
+                    ai.draw(scr, cx, cy)
         fog_fx = bool(self.settings.gfx.get("zone_fog", True)) and not getattr(self, "dev_nofog", False) and self.state not in MENU_BG_STATES
         cur_z = self.zone
         w_za = self.world.zone_at
         for pr in self.projectiles:
             if pr.active and vl <= pr.x <= vr_x and vt <= pr.y <= vb_y and (not fog_fx or w_za(pr.x, pr.y) != Z_SECRET or cur_z == Z_SECRET):
                 pr.draw(scr, cx, cy)
-        for rg in self.rings:
-            if rg.active and vl - 64 <= rg.x <= vr_x + 64 and vt - 64 <= rg.y <= vb_y + 64 and (not fog_fx or w_za(rg.x, rg.y) != Z_SECRET or cur_z == Z_SECRET):
-                rg.draw(scr, cx, cy)
-        for sl in self.slashes:
-            if sl.active and vl <= sl.x <= vr_x and vt <= sl.y <= vb_y and (not fog_fx or w_za(sl.x, sl.y) != Z_SECRET or cur_z == Z_SECRET):
-                sl.draw(scr, cx, cy)
-        for pt in self.particles:
-            if pt.active and vl <= pt.x <= vr_x and vt <= pt.y <= vb_y and (not fog_fx or w_za(pt.x, pt.y) != Z_SECRET or cur_z == Z_SECRET):
-                pt.draw(scr, cx, cy)
+        if not _skip_fx:
+            for rg in self.rings:
+                if rg.active and vl - 64 <= rg.x <= vr_x + 64 and vt - 64 <= rg.y <= vb_y + 64 and (not fog_fx or w_za(rg.x, rg.y) != Z_SECRET or cur_z == Z_SECRET):
+                    rg.draw(scr, cx, cy)
+            for sl in self.slashes:
+                if sl.active and vl <= sl.x <= vr_x and vt <= sl.y <= vb_y and (not fog_fx or w_za(sl.x, sl.y) != Z_SECRET or cur_z == Z_SECRET):
+                    sl.draw(scr, cx, cy)
+        if not _low_and and not _skip_fx:
+            for pt in self.particles:
+                if pt.active and vl <= pt.x <= vr_x and vt <= pt.y <= vb_y and (not fog_fx or w_za(pt.x, pt.y) != Z_SECRET or cur_z == Z_SECRET):
+                    pt.draw(scr, cx, cy)
         if self.settings.gfx.get("damage_numbers", True):
             tscale = self._text_scale_mult()
             for tx in self.texts:
@@ -7832,6 +7849,8 @@ class Game:
 
     def _draw_mire_atmosphere(self, scr, cx, cy):
         """Gentle drifting low swamp mist & calm teal fireflies/spores for Mirewood."""
+        if _IS_ANDROID and getattr(self.settings, "preset", "low") == "low":
+            return
         t = getattr(self, "time", 0.0)
         vw, vh = scr.get_size()
         mist = getattr(self, "_mire_mist", None)
@@ -7857,32 +7876,71 @@ class Game:
             self.screen.blit(self.frost_bg, (0, 0))
 
     def draw(self):
+        import time as _tprof
+        _t0 = _tprof.perf_counter()
         scr = self.screen
-        cam = self.camera
-        cx, cy = cam.ox(), cam.oy()
-        view = pygame.Rect(cx, cy, int(getattr(self, "view_w", SCREEN_W)), int(getattr(self, "view_h", SCREEN_H)))
-        scr.fill((8, 10, 18))
-        self.world.draw_ground(scr, cx, cy)
-        props = self.world.visible_props(view)
-        self._frame_props = props
-        self._frame_view = view
-        self._draw_world(cx, cy, view, props=props)
-        if isinstance(self.world, MirewoodWorld):
-            self._draw_mire_atmosphere(scr, cx, cy)
-            for e in getattr(self, "enemies", ()):
-                if getattr(e, "alive", False) and getattr(e, "is_boss", False) and getattr(e, "arena_lock", False):
-                    bx = int(getattr(e, "spawn_x", e.x) - cx)
-                    by = int(getattr(e, "spawn_y", e.y) - cy)
-                    pulse = 0.5 + 0.5 * math.sin(self.time * 3.6)
-                    pygame.draw.circle(scr, (92, 214, 186), (bx, by), 250, 4)
-                    pygame.draw.circle(scr, (180, 246, 228), (bx, by), int(248 + 3 * pulse), 2)
-        self._draw_darkness(cx, cy)
-        if self.state not in MENU_BG_STATES and self.settings.gfx.get("zone_fog", True) and not self.debug:
-            self._draw_zone_veil(cx, cy, view)
-        self._frame_props = None
-        self._frame_view = None
-        self.ui_hot = {}
         st = self.state
+        self._menu_bg_baked = False
+        _use_static_menu = _IS_ANDROID and (st in MENU_BG_STATES or (st == "saves" and getattr(self, "slots_return_state", "title") == "title"))
+        if _use_static_menu:
+            _cache = getattr(self, "_android_menu_bg", None)
+            _ckey = (getattr(self, "map_id", ""), scr.get_size())
+            if _cache is None or getattr(self, "_android_menu_bg_key", None) != _ckey:
+                cam = self.camera
+                cx, cy = cam.ox(), cam.oy()
+                view = pygame.Rect(cx, cy, int(getattr(self, "view_w", SCREEN_W)), int(getattr(self, "view_h", SCREEN_H)))
+                scr.fill((8, 10, 18))
+                self.world.draw_ground(scr, cx, cy)
+                props = self.world.visible_props(view, sort=False)
+                self._frame_props = props
+                self._frame_view = view
+                self._draw_world(cx, cy, view, props=props)
+                self._draw_darkness(cx, cy)
+                self._frame_props = None
+                self._frame_view = None
+                # Bake dark veil + subtle logo glow right into the single static menu background surface
+                self._ui_call("bake_menu_backdrop")
+                try:
+                    self._android_menu_bg = _l_opt_opaque(scr.copy())
+                except Exception:
+                    self._android_menu_bg = scr.copy()
+                self._android_menu_bg_key = _ckey
+                _cache = self._android_menu_bg
+            else:
+                scr.blit(_cache, (0, 0))
+            self._menu_bg_baked = True
+            self._prof_draw_ms = (_tprof.perf_counter() - _t0) * 1000.0
+            _t_ui = _tprof.perf_counter()
+            self.ui_hot = {}
+        else:
+            cam = self.camera
+            cx, cy = cam.ox(), cam.oy()
+            view = pygame.Rect(cx, cy, int(getattr(self, "view_w", SCREEN_W)), int(getattr(self, "view_h", SCREEN_H)))
+            if not _IS_ANDROID:
+                scr.fill((8, 10, 18))
+            self.world.draw_ground(scr, cx, cy)
+            props = self.world.visible_props(view, sort=False)
+            self._frame_props = props
+            self._frame_view = view
+            self._draw_world(cx, cy, view, props=props)
+            if isinstance(self.world, MirewoodWorld):
+                self._draw_mire_atmosphere(scr, cx, cy)
+                for e in getattr(self, "enemies", ()):
+                    if getattr(e, "alive", False) and getattr(e, "is_boss", False) and getattr(e, "arena_lock", False):
+                        bx = int(getattr(e, "spawn_x", e.x) - cx)
+                        by = int(getattr(e, "spawn_y", e.y) - cy)
+                        pulse = 0.5 + 0.5 * math.sin(self.time * 3.6)
+                        pygame.draw.circle(scr, (92, 214, 186), (bx, by), 250, 4)
+                        pygame.draw.circle(scr, (180, 246, 228), (bx, by), int(248 + 3 * pulse), 2)
+            self._draw_darkness(cx, cy)
+            if self.state not in MENU_BG_STATES and self.settings.gfx.get("zone_fog", True) and not self.debug:
+                self._draw_zone_veil(cx, cy, view)
+            self._frame_props = None
+            self._frame_view = None
+            self._prof_draw_ms = (_tprof.perf_counter() - _t0) * 1000.0
+            self._skip_secondary_fx = _IS_ANDROID and self._prof_draw_ms > 25.0
+            _t_ui = _tprof.perf_counter()
+            self.ui_hot = {}
         if st == "title":
             self._ui_call("draw_main_menu")
         elif st == "hero_select":
@@ -7943,9 +8001,14 @@ class Game:
             self._ui_call("draw_reticle")
         if self.loading is not None:
             self._ui_call("draw_loading")
+        import time as _tprof_end
+        self._prof_ui_ms = (_tprof_end.perf_counter() - _t_ui) * 1000.0
+        _t_flip = _tprof_end.perf_counter()
         self._present_display()
+        self._prof_present_ms = (_tprof_end.perf_counter() - _t_flip) * 1000.0
 
     def run(self):
+        import time as _tprof_run
         if self.state not in MENU_BG_STATES:
             self.audio.start_ambient()
         try:
@@ -7961,12 +8024,15 @@ class Game:
                 self._handle_events()
                 if self._quit:
                     break
+                _tu = _tprof_run.perf_counter()
                 self.update(dt)
+                self._prof_upd_ms = (_tprof_run.perf_counter() - _tu) * 1000.0
                 self.draw()
                 if getattr(self, "touch", None) is not None and self.state == "play" and self._display is not None:
                     self.touch.draw(self._display)
-                # DS1/DS3 LoadingScreen handles map transitions (no simple _hl_fade flash)
+                _tf = _tprof_run.perf_counter()
                 pygame.display.flip()
+                self._prof_flip_ms = (_tprof_run.perf_counter() - _tf) * 1000.0 + float(getattr(self, "_prof_present_ms", 0.0) or 0.0)
         finally:
             self.audio.stop()
             try:

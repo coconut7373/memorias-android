@@ -739,6 +739,50 @@ def _draw_main_menu_button(surface, x, y, w, h, label, anim=0.0, dimmed=False, s
     return rect
 
 
+def bake_menu_backdrop(game):
+    """Pre-bake dark veil + ember logo glow into the static Android menu background surface."""
+    surface = game.screen
+    sw, sh = _screen_size(game)
+    cx = sw // 2
+    cy = sh // 2
+    _veil(surface, (5, 7, 15), 152)
+    bw, bh, gap = 316, 52, 14
+    buttons_h = 4 * bh + 3 * gap
+    total_h = 158 + 36 + buttons_h
+    top_y = max(36, cy - total_h // 2 - 12)
+    glow = soft_glow(320, (246, 210, 130))
+    if glow is not None:
+        surface.blit(glow, (cx - 320, top_y - 190))
+
+
+def _draw_fps_badge(game, surface):
+    try:
+        if not game.settings.gfx.get("fps_counter", False):
+            return
+        sw, sh = _screen_size(game)
+        fps_v = float(getattr(game, "fps", 0.0) or 0.0)
+        ms_v = float(getattr(game, "frame_ms", 0.0) or 0.0)
+        u_ms = float(getattr(game, "_prof_upd_ms", 0.0) or 0.0)
+        d_ms = float(getattr(game, "_prof_draw_ms", 0.0) or 0.0)
+        ui_ms = float(getattr(game, "_prof_ui_ms", 0.0) or 0.0)
+        fl_ms = float(getattr(game, "_prof_flip_ms", 0.0) or 0.0)
+        import os as _os
+        gm = _os.environ.get("MEMORIAS_GPU_MODE", "SW")
+        fps_txt = "%d FPS (%.0fms) [%s] U:%.1f D:%.1f UI:%.1f F:%.1f" % (
+            int(round(fps_v)), ms_v, gm, u_ms, d_ms, ui_ms, fl_ms
+        )
+        fcol = GREEN if fps_v >= 50.0 else ((250, 196, 120) if fps_v >= 30.0 else RED)
+        fbw = max(220, _tw(fps_txt, 11, True) + 20)
+        fbh = max(22, _fs(11) + 10)
+        fbx = sw - fbw - 10
+        fby = sh - fbh - 10
+        pygame.draw.rect(surface, (8, 10, 20), (fbx, fby, fbw, fbh))
+        pygame.draw.rect(surface, (78, 92, 128), (fbx, fby, fbw, fbh), 1)
+        _text(surface, fps_txt, fbx + fbw // 2, fby + fbh // 2, 11, fcol, True, "mc")
+    except Exception:
+        pass
+
+
 def draw_main_menu(game):
     """Clean 4-button Main Menu centered over the live Citadel background."""
     sync_text_scale(game)
@@ -748,16 +792,18 @@ def draw_main_menu(game):
     cy = sh // 2
     dt = float(getattr(game, "dt", 0.016) or 0.016)
     game.ui_hot = {}
+    baked = bool(getattr(game, "_menu_bg_baked", False))
 
-    # Dark atmospheric veil + vignette for crisp foreground contrast
-    _veil(surface, (5, 7, 15), 146)
-    vig = _vignette()
-    if vig is not None:
-        try:
-            vs = vig if vig.get_size() == (sw, sh) else pygame.transform.smoothscale(vig, (sw, sh))
-            surface.blit(vs, (0, 0))
-        except Exception:
-            pass
+    if not baked:
+        # Dark atmospheric veil + vignette for crisp foreground contrast (PC / live background)
+        _veil(surface, (5, 7, 15), 146)
+        vig = _vignette()
+        if vig is not None:
+            try:
+                vs = vig if vig.get_size() == (sw, sh) else pygame.transform.smoothscale(vig, (sw, sh))
+                surface.blit(vs, (0, 0))
+            except Exception:
+                pass
 
     is_vi = _is_vi(game)
     has_save = _has_any_save(game)
@@ -778,10 +824,11 @@ def draw_main_menu(game):
     total_h = header_h + 36 + buttons_h
     top_y = max(36, cy - total_h // 2 - 12)
 
-    # Soft ember glow behind the MEMORIAS logo
-    glow = soft_glow(320, (246, 210, 130))
-    if glow is not None:
-        surface.blit(glow, (cx - 320, top_y - 190))
+    if not baked:
+        # Soft ember glow behind the MEMORIAS logo
+        glow = soft_glow(320, (246, 210, 130))
+        if glow is not None:
+            surface.blit(glow, (cx - 320, top_y - 190))
 
     _text(surface, TITLE, cx, top_y, 78, GOLD, True, "tc")
     _panel(surface, cx - 230, top_y + 88, 460, 2, None, GOLD_D, 1, 1)
@@ -796,11 +843,12 @@ def draw_main_menu(game):
     for i, (key, label, dimmed) in enumerate(items):
         by = by0 + i * (bh + gap)
         focused = (not settings_open) and (hover == key or (hover == "" and sel_idx == i))
-        anim = _menu_btn_anim(key, focused, dt)
+        anim = 0.0 if baked else _menu_btn_anim(key, focused, dt)
         _draw_main_menu_button(surface, bx, by, bw, bh, label, anim=anim, dimmed=dimmed, size=20)
         if not settings_open:
             _hot(game, key, bx, by, bw, bh)
 
+    _draw_fps_badge(game, surface)
     # Subtle save status line right beneath the 4 buttons
     note_y = by0 + buttons_h + 22
     if has_save and getattr(game, "save_meta", None):
@@ -1211,6 +1259,15 @@ def _draw_minimap(game, surface):
     bufs = _mini_bufs(game.world)
     base, live = bufs.get("base"), bufs.get("live")
     mx, my = x + 8, y + 8
+    _now_m = float(getattr(game, "time", 0.0) or 0.0)
+    _is_and = "ANDROID_ARGUMENT" in __import__("os").environ or "ANDROID_PRIVATE" in __import__("os").environ
+    if base is not None and live is not None and _is_and:
+        _last_m = float(getattr(game, "_minimap_last_t", -99.0))
+        if _now_m - _last_m < 0.5 and getattr(game, "_minimap_ready", False):
+            surface.blit(live, (mx, my))
+            return
+        game._minimap_last_t = _now_m
+        game._minimap_ready = True
     if base is not None and live is not None:
         live.blit(base, (0, 0))
         _mw, _mh, ox, oy, dw, dh = _mini_fit(game.world, MINI_W, MINI_H)
@@ -1482,22 +1539,8 @@ def draw_play_hud(game):
             _text(surface, zname, cx_s, 94, 30, (250, 226, 168), True, "tc", alpha=int(255 * af))
             _text(surface, "·  entering  ·", cx_s, 128, 11, (190, 172, 132), False, "tc", alpha=int(235 * af))
 
-    # live FPS badge (Settings > Graphics > FPS Counter)
-    try:
-        if game.settings.gfx.get("fps_counter", False):
-            fps_v = float(getattr(game, "fps", 0.0) or 0.0)
-            ms_v = float(getattr(game, "frame_ms", 0.0) or 0.0)
-            fps_txt = "%d FPS · %.1f ms" % (int(round(fps_v)), ms_v)
-            fcol = GREEN if fps_v >= 55.0 else ((250, 196, 120) if fps_v >= 35.0 else RED)
-            fbw = max(136, _tw(fps_txt, 12, True) + 24)
-            fbh = max(24, _fs(12) + 12)
-            fbx = sw - fbw - 14
-            fby = sh - fbh - 28
-            _shade(surface, fbx, fby, fbw, fbh, (8, 10, 20), 196)
-            _panel(surface, fbx, fby, fbw, fbh, None, (78, 92, 128), 8, 1)
-            _text(surface, fps_txt, fbx + fbw // 2, fby + fbh // 2, 12, fcol, True, "mc")
-    except Exception:
-        pass
+    # live FPS + ms profiler badge (Settings > Graphics > FPS Counter)
+    _draw_fps_badge(game, surface)
 
 
 # ----------------------------------------------------------------------------- dialogue

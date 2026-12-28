@@ -2943,6 +2943,11 @@ class WorldMap:
         else:
             box = None
         for pr in self.canopy_props:
+            if box is not None and (abs(pr.x - px) > 180.0 or abs(pr.foot_y - py) > 180.0):
+                if pr.fade > 0.0:
+                    pr.fade = 0.0
+                    pr.fade_target = 0.0
+                continue
             target = 0.0
             if box is not None and py <= pr.foot_y + 6.0:
                 for cr in pr.canopy:
