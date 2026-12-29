@@ -1,4 +1,3 @@
-python
 """Memorias (Kivy OpenGL ES 2 port) — fully wired Android entry point (v1.0.0).
 
 Directly matches the verified APIs in coconut7373/memorias-android:
@@ -562,4 +561,754 @@ class MemoriasGameController:
             self._quest_label = lbl
             self.ui.hud.add_widget(lbl)
 
-            # Skill readout pill (since ui_kivy TouchControls has no _btn_q/_btn_e a
+            # Skill readout pill (since ui_kivy TouchControls has no _btn_q/_btn_e attrs).
+            slbl = Label(
+                text="Q: --  |  E: --",
+                font_size="10sp",
+                color=(0.76, 0.90, 1.0, 0.95),
+                halign="left",
+                valign="middle",
+                size_hint=(None, None),
+                size=(280, 18),
+                pos=(12, 30),
+            )
+            slbl.bind(size=lambda w, s: setattr(w, "text_size", s))
+            self._skill_hint_label = slbl
+            self.ui.hud.add_widget(slbl)
+        except Exception:
+            traceback.print_exc()
+
+    def _wire_settings_controls(self) -> None:
+        try:
+            sm = self.ui.modals.get("settings")
+            if sm is None:
+                return
+            sm.values.update(self.settings)
+
+            row_aim = BoxLayout(orientation="horizontal", spacing=6, size_hint_y=None, height=34)
+            row_aim.add_widget(Label(text="Aim Assist", font_size="12sp", halign="left"))
+            btn_aim = Button(text="ON" if self.settings.get("aim_assist", True) else "OFF", size_hint_x=0.35)
+
+            def _toggle_aim(*_args: Any) -> None:
+                val = not bool(self.settings.get("aim_assist", True))
+                btn_aim.text = "ON" if val else "OFF"
+                self._on_settings_change({"aim_assist": val})
+
+            btn_aim.bind(on_release=_toggle_aim)
+            row_aim.add_widget(btn_aim)
+            sm.body.add_widget(row_aim)
+
+            row_aud = BoxLayout(orientation="horizontal", spacing=6, size_hint_y=None, height=34)
+            btn_sfx = Button(text=f"SFX: {'ON' if self.settings.get('sfx_on', True) else 'OFF'}")
+            btn_mus = Button(text=f"MUSIC: {'ON' if self.settings.get('music_on', True) else 'OFF'}")
+
+            def _toggle_sfx(*_args: Any) -> None:
+                val = not bool(self.settings.get("sfx_on", True))
+                btn_sfx.text = f"SFX: {'ON' if val else 'OFF'}"
+                self._on_settings_change({"sfx_on": val, "sound_on": val})
+
+            def _toggle_mus(*_args: Any) -> None:
+                val = not bool(self.settings.get("music_on", True))
+                btn_mus.text = f"MUSIC: {'ON' if val else 'OFF'}"
+                self._on_settings_change({"music_on": val})
+
+            btn_sfx.bind(on_release=_toggle_sfx)
+            btn_mus.bind(on_release=_toggle_mus)
+            row_aud.add_widget(btn_sfx)
+            row_aud.add_widget(btn_mus)
+            sm.body.add_widget(row_aud)
+
+            row_gfx = BoxLayout(orientation="horizontal", spacing=4, size_hint_y=None, height=34)
+            row_gfx.add_widget(Label(text="Graphics", font_size="12sp", size_hint_x=0.28))
+            gfx_btns: Dict[str, Button] = {}
+
+            def _set_gfx(mode: str) -> None:
+                for m, b in gfx_btns.items():
+                    b.background_color = (0.85, 0.65, 0.22, 1.0) if m == mode else (0.18, 0.20, 0.26, 1.0)
+                self._on_settings_change(
+                    {
+                        "graphics": mode,
+                        "preset": mode if mode in ("low", "medium", "high") else "medium",
+                    }
+                )
+
+            cur_gfx = str(self.settings.get("graphics", "auto")).lower()
+            for mode, label in (("auto", "AUTO"), ("high", "HIGH"), ("medium", "MED"), ("low", "LOW")):
+                b = Button(
+                    text=label,
+                    font_size="10.5sp",
+                    background_color=(0.85, 0.65, 0.22, 1.0) if cur_gfx == mode else (0.18, 0.20, 0.26, 1.0),
+                )
+                b.bind(on_release=lambda *_, m=mode: _set_gfx(m))
+                gfx_btns[mode] = b
+                row_gfx.add_widget(b)
+            sm.body.add_widget(row_gfx)
+        except Exception:
+            traceback.print_exc()
+
+    # ------------------------------------------------------------------
+    # content_data helpers (real dict schema: CLASSES, BOSSES, NPC_DIALOGUES, QUESTS, MANIAC_SCALING)
+    # ------------------------------------------------------------------
+
+    def _get_all_zone_ids(self) -> Tuple[str, ...]:
+        if self._map_loader is not None:
+            zones = getattr(self._map_loader, "ZONE_IDS", None)
+            if zones:
+                return tuple(str(z) for z in zones)
+        return ZONE_IDS
+
+    def _apply_hero_class_data(self, hero_id: str) -> None:
+        hero_key = str(hero_id).lower()
+        q_name, e_name = "Skill Q", "Skill E"
+        if self._content_data is not None:
+            classes = getattr(self._content_data, "CLASSES", None)
+            if isinstance(classes, dict) and hero_key in classes:
+                cinfo = classes[hero_key]
+                skills = cinfo.get("skills") or {}
+                if isinstance(skills.get("Q"), dict):
+                    q_name = str(skills["Q"].get("name", q_name))
+                if isinstance(skills.get("E"), dict):
+                    e_name = str(skills["E"].get("name", e_name))
+                # Apply base scaling for Maniac mode directly from MANIAC_SCALING.
+                if self.difficulty_id == "maniac":
+                    try:
+                        scaling = getattr(self._content_data, "MANIAC_SCALING", {}).get("maniac", {})
+                        dmg_m = float(scaling.get("damage_mult", 1.45))
+                        hp_m = float(scaling.get("hp_mult", 1.75))
+                        for en in self.core.get_active_enemies():
+                            if not getattr(en, "_maniac_scaled", False):
+                                en.max_hp = float(getattr(en, "max_hp", 100.0)) * hp_m
+                                en.hp = en.max_hp
+                                if hasattr(en, "damage"):
+                                    en.damage = float(getattr(en, "damage", 10.0)) * dmg_m
+                                setattr(en, "_maniac_scaled", True)
+                    except Exception:
+                        pass
+        if self._skill_hint_label is not None:
+            mode_tag = " [MANIAC]" if self.difficulty_id == "maniac" else ""
+            self._skill_hint_label.text = f"Q: {q_name}  |  E: {e_name}{mode_tag}"
+
+    def _update_quest_tracker(self) -> None:
+        if self._quest_label is None:
+            return
+        text = _FALLBACK_QUESTS.get(self.current_zone, "Quest: Explore Memorias")
+        if self._content_data is not None:
+            quests = getattr(self._content_data, "QUESTS", None)
+            if isinstance(quests, list):
+                defeated = set(getattr(self.core, "defeated_bosses", ()))
+                picked = None
+                for q in quests:
+                    if not isinstance(q, dict):
+                        continue
+                    if q.get("zone") == self.current_zone:
+                        if q.get("target_id") not in defeated:
+                            picked = q
+                            break
+                if picked is None and quests:
+                    picked = quests[0]
+                if isinstance(picked, dict):
+                    text = f"{picked.get('title', 'Quest')}: {picked.get('objective', '')}"
+        self._quest_label.text = text
+
+    def _open_npc_dialogue(self, npc_key: str) -> None:
+        if self._content_data is None:
+            return
+        dialogues = getattr(self._content_data, "NPC_DIALOGUES", None)
+        if not isinstance(dialogues, dict):
+            return
+        entry = dialogues.get(npc_key.lower())
+        if not isinstance(entry, dict):
+            return
+        speaker = str(entry.get("speaker", npc_key.title()))
+        lines = [str(x) for x in (entry.get("lines") or []) if x]
+        if not lines:
+            return
+        self._dialogue_speaker = speaker
+        self._dialogue_lines = lines
+        self._dialogue_index = 0
+        dlg = self.ui.modals.get("dialogue")
+        if dlg is not None:
+            dlg.show_dialogue(speaker, lines[0])
+            self.ui.open_modal("dialogue")
+
+    # ------------------------------------------------------------------
+    # Map loading & core loop
+    # ------------------------------------------------------------------
+
+    def _target_fps(self) -> int:
+        try:
+            fps = int(self.settings.get("target_fps", 60))
+            return 30 if fps <= 30 else 60
+        except Exception:
+            return 60
+
+    def _restart_loop(self) -> None:
+        if self._loop_event is not None:
+            self._loop_event.cancel()
+        self._loop_event = Clock.schedule_interval(self._tick, 1.0 / float(self._target_fps()))
+
+    def _load_zone_map(self, zone_id: str) -> None:
+        self.current_zone = zone_id
+        self._zone_data = None
+        tiles: Optional[List[List[str]]] = None
+
+        if self._map_loader is not None:
+            try:
+                fn = getattr(self._map_loader, "load_zone_map", None)
+                if callable(fn):
+                    data = fn(zone_id)
+                    if isinstance(data, dict) and data.get("tiles"):
+                        self._zone_data = data
+                        tiles = _convert_tiles_for_renderer(data["tiles"])
+            except Exception:
+                traceback.print_exc()
+
+        if not tiles:
+            tiles = _build_fallback_tiles(zone_id, 48, 36)
+
+        self.map_h = len(tiles)
+        self.map_w = len(tiles[0]) if tiles else 48
+        self.map_origin_x = (self.map_w * self.tile_size) * 0.5
+        self.map_origin_y = (self.map_h * self.tile_size) * 0.5
+
+        if self.telegraph is not None:
+            try:
+                self.telegraph.clear()
+            except Exception:
+                pass
+
+        render_theme = _MAP_NAME_TO_RENDER_THEME.get(zone_id, "citadel")
+        self.renderer.set_zone(
+            zone_id=render_theme,
+            tiles=tiles,
+            tile_textures=self.tile_textures,
+            prebake_around=None,
+        )
+        self._update_quest_tracker()
+
+    # ------------------------------------------------------------------
+    # Input & gameplay callbacks
+    # ------------------------------------------------------------------
+
+    def _aim_assist_vector(self) -> Tuple[float, float]:
+        if not self.settings.get("aim_assist", True):
+            return self.move_x, self.move_y
+        try:
+            p = self.core.player
+            best_d2 = 185.0 * 185.0
+            best_vec: Optional[Tuple[float, float]] = None
+            for en in self.core.get_active_enemies():
+                dx = float(getattr(en, "x", 0.0)) - float(p.x)
+                dy = float(getattr(en, "y", 0.0)) - float(p.y)
+                d2 = dx * dx + dy * dy
+                if 1.0 < d2 < best_d2:
+                    best_d2 = d2
+                    dist = math.sqrt(d2)
+                    best_vec = (dx / dist, dy / dist)
+            if best_vec is not None:
+                return best_vec
+        except Exception:
+            pass
+        return self.move_x, self.move_y
+
+    def _on_move(self, dx: float, dy: float, sprinting: bool) -> None:
+        self.move_x = float(dx)
+        self.move_y = float(-dy)
+        self.sprinting = bool(sprinting)
+
+    def _on_action(self, action: str, pressed: bool) -> None:
+        if not self.in_play or self.paused:
+            return
+        try:
+            if action == "attack" and pressed:
+                ax, ay = self._aim_assist_vector()
+                if self.settings.get("aim_assist", True) and (ax or ay):
+                    setattr(self.core.player, "facing_x", ax)
+                    setattr(self.core.player, "facing_y", ay)
+                self.core.basic_attack()
+                self._play_sfx("slash")
+            elif action == "dash" and pressed:
+                self.core.start_dash(self.move_x, self.move_y)
+                self._play_sfx("dash")
+            elif action == "parry":
+                if pressed:
+                    self.core.begin_parry()
+                    self._play_sfx("parry")
+                else:
+                    self.core.end_parry()
+            elif action == "skill_q" and pressed:
+                ax, ay = self._aim_assist_vector()
+                if self.settings.get("aim_assist", True) and (ax or ay):
+                    setattr(self.core.player, "facing_x", ax)
+                    setattr(self.core.player, "facing_y", ay)
+                self.core.use_skill_q()
+                self._play_sfx("hit")
+            elif action == "skill_e" and pressed:
+                self.core.use_skill_e()
+                self._play_sfx("hit")
+            elif action == "interact" and pressed:
+                self.core.try_interact()
+                self._play_sfx("ui_click")
+                # Check if player interacted with a known NPC in content_data.
+                if getattr(self.core, "active_dialogue_text", ""):
+                    dlg = self.ui.modals.get("dialogue")
+                    if dlg is not None:
+                        dlg.show_dialogue("NPC", str(self.core.active_dialogue_text)[:220])
+                        self.ui.open_modal("dialogue")
+        except Exception:
+            traceback.print_exc()
+
+    def _on_quick_slot(self, index: int) -> None:
+        if self.in_play and not self.paused:
+            try:
+                self.core.use_quick_slot(index)
+                self._play_sfx("ui_click")
+            except Exception:
+                traceback.print_exc()
+
+    def _on_start_new_game(self, hero_id: str, difficulty_id: str) -> None:
+        try:
+            cls = self._PlayerClass(str(hero_id).lower())
+        except Exception:
+            cls = self._PlayerClass.KNIGHT
+        self.difficulty_id = str(difficulty_id).lower() or "normal"
+        self.core.new_game(cls)
+        if self.difficulty_id == "maniac":
+            self.core.player.region = "maniac"
+        if self.companion_ai is not None:
+            try:
+                self.companion_ai.set_mode(self.difficulty_id)
+                self.companion_ai.x = float(self.core.player.x) - 32.0
+                self.companion_ai.y = float(self.core.player.y) + 12.0
+            except Exception:
+                pass
+        self.in_play = True
+        self.paused = False
+        self.move_x = 0.0
+        self.move_y = 0.0
+        self._load_zone_map(self.core.player.region or "citadel")
+        self._apply_hero_class_data(cls.value)
+        self.ui.show_play()
+        self._play_zone_music(self.current_zone)
+
+    def _on_continue(self) -> None:
+        try:
+            slot_id = self.storage.get_active_slot()
+            slot = self.storage.load_slot(slot_id)
+            if slot and isinstance(slot.get("core"), dict):
+                self._restore_from_slot(slot)
+                return
+        except Exception:
+            traceback.print_exc()
+        self.ui.open_modal("saves")
+
+    def _restore_from_slot(self, slot: Dict[str, Any]) -> None:
+        self.core = self._GameCore.from_save_dict(slot["core"])
+        self.difficulty_id = str(slot.get("difficulty", "normal"))
+        if self._companion_mod is not None and isinstance(slot.get("companion"), dict):
+            try:
+                cls = getattr(self._companion_mod, "CompanionAI", None)
+                if callable(cls):
+                    self.companion_ai = cls.from_dict(slot["companion"])
+            except Exception:
+                pass
+        self.in_play = True
+        self.paused = False
+        self._load_zone_map(self.core.player.region or "citadel")
+        self._apply_hero_class_data(self.core.player.player_class.value)
+        self.ui.close_modal()
+        self.ui.show_play()
+        self._play_zone_music(self.current_zone)
+
+    def _on_pause_toggle(self, paused: bool) -> None:
+        self.paused = bool(paused)
+        if not self.paused and self._full_map_overlay is not None:
+            self._toggle_full_map_overlay()
+
+    def _on_save_slot(self, slot_id: int) -> None:
+        try:
+            payload: Dict[str, Any] = {
+                "core": self.core.to_save_dict(),
+                "region": self.core.player.region,
+                "level": self.core.player.level,
+                "hero": self.core.player.player_class.value,
+                "difficulty": self.difficulty_id,
+            }
+            if self.companion_ai is not None and hasattr(self.companion_ai, "to_dict"):
+                payload["companion"] = self.companion_ai.to_dict()
+            self.storage.save_slot(payload, slot_id=slot_id, set_active=True)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_load_slot(self, slot_id: int) -> None:
+        try:
+            slot = self.storage.load_slot(slot_id)
+            if slot and isinstance(slot.get("core"), dict):
+                self._restore_from_slot(slot)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_delete_slot(self, slot_id: int) -> None:
+        try:
+            self.storage.delete_slot(slot_id)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_settings_change(self, new_settings: Dict[str, Any]) -> None:
+        try:
+            self.settings.update(new_settings)
+            self._ensure_default_settings()
+            self.storage.save_settings(self.settings)
+            self._apply_audio_settings()
+            if self.adaptive_gfx is not None:
+                self.adaptive_gfx.set_override(self.settings.get("graphics", "auto"))
+            self._restart_loop()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_dialogue_close(self) -> None:
+        try:
+            self.core.close_modal()
+        except Exception:
+            pass
+
+    def _on_boon_pick(self, boon_id: str) -> None:
+        try:
+            self.core.apply_boon(boon_id)
+            self._play_sfx("level_up")
+        except Exception:
+            traceback.print_exc()
+
+    def _on_item_action(self, action: str, item_id: str) -> None:
+        try:
+            inv = self.core.player.inventory
+            if action == "equip":
+                inv.equip(item_id)
+            elif action == "drop":
+                inv.remove(item_id, 1)
+            elif action == "use":
+                for i, qid in enumerate(inv.quick_slots):
+                    if qid == item_id:
+                        self.core.use_quick_slot(i)
+                        break
+        except Exception:
+            traceback.print_exc()
+
+    def _on_shop_buy(self, item_id: str) -> None:
+        try:
+            self.core.buy_item(item_id, 1)
+            self._play_sfx("ui_click")
+        except Exception:
+            traceback.print_exc()
+
+    def _on_shop_sell(self, item_id: str) -> None:
+        try:
+            self.core.sell_item(item_id, 1)
+            self._play_sfx("ui_click")
+        except Exception:
+            traceback.print_exc()
+
+    def _on_blacksmith_upgrade(self, item_id: str) -> None:
+        try:
+            self.core.upgrade_equipment(item_id)
+            self._play_sfx("level_up")
+        except Exception:
+            traceback.print_exc()
+
+    def _on_waystone_travel(self, waystone_id: str) -> None:
+        try:
+            self.core.fast_travel(waystone_id)
+            if self.core.player.region != self.current_zone:
+                self._load_zone_map(self.core.player.region)
+                self._play_zone_music(self.current_zone)
+            self.ui.close_modal()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_return_main_menu(self) -> None:
+        self.in_play = False
+        self.paused = False
+        self.ui.close_modal()
+        if self.boss_bar is not None:
+            try:
+                self.boss_bar.hide_boss()
+            except Exception:
+                pass
+        if self.telegraph is not None:
+            try:
+                self.telegraph.clear()
+            except Exception:
+                pass
+        if self._audio is not None:
+            try:
+                self._audio.stop_all()
+            except Exception:
+                pass
+        self.ui.show_main_menu()
+
+    def _on_retry(self) -> None:
+        try:
+            self.core.respawn_player()
+            self.ui.close_modal()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_quit(self) -> None:
+        if self._audio is not None:
+            try:
+                self._audio.stop_all()
+            except Exception:
+                pass
+        self.app.stop()
+
+    def auto_save(self) -> None:
+        if self.in_play:
+            self._on_save_slot(self.storage.get_active_slot())
+
+    # ------------------------------------------------------------------
+    # Rendering & tick
+    # ------------------------------------------------------------------
+
+    def _to_proxies(self, items: List[Any], tex_key: str, size: float = 28.0) -> List[_RenderProxy]:
+        tex = self.assets.get(tex_key)
+        ox, oy = self.map_origin_x, self.map_origin_y
+        cast_sh = bool(self.settings.get("shadows", False))
+        return [
+            _RenderProxy(
+                x=ox + float(getattr(it, "x", 0.0)),
+                y=oy + float(getattr(it, "y", 0.0)),
+                w=size,
+                h=size,
+                texture=tex,
+                cast_shadow=cast_sh,
+            )
+            for it in items
+        ]
+
+    def _build_npc_proxies(self, npcs: List[Any]) -> List[_RenderProxy]:
+        proxies = self._to_proxies(npcs, "npc_elder", 28.0)
+        ox, oy = self.map_origin_x, self.map_origin_y
+        for npc in npcs:
+            has_q = bool(getattr(npc, "dialogue_lines", None)) or bool(getattr(npc, "has_quest", False))
+            if has_q and self._quest_marker_tex is not None:
+                proxies.append(
+                    _RenderProxy(
+                        x=ox + float(getattr(npc, "x", 0.0)),
+                        y=oy + float(getattr(npc, "y", 0.0)) - 22.0,
+                        w=12.0,
+                        h=16.0,
+                        texture=self._quest_marker_tex,
+                        color=(1.0, 0.86, 0.22, 1.0),
+                        cast_shadow=False,
+                        z_bias=2.0,
+                    )
+                )
+        return proxies
+
+    def _tick(self, dt: float) -> None:
+        dt = min(max(dt, 0.001), 0.05)
+        self._fps_smooth = self._fps_smooth * 0.9 + (1.0 / dt) * 0.1
+
+        # Real AdaptiveGraphicsController API: update(dt), .preset
+        if self.adaptive_gfx is not None:
+            try:
+                self.adaptive_gfx.update(dt)
+                preset = self.adaptive_gfx.preset
+                self.settings["shadows"] = bool(preset.lighting)
+                self.settings["fog"] = bool(preset.fog)
+                self.settings["particles"] = bool(preset.particles)
+            except Exception:
+                pass
+
+        t0 = time.perf_counter()
+        if self.in_play and not self.paused:
+            try:
+                self.core.update(dt, self.move_x, self.move_y)
+                # Real CompanionAI API: update(dt, player, enemies)
+                if self.companion_ai is not None:
+                    self.companion_ai.update(dt, self.core.player, self.core.get_active_enemies())
+                if self.core.player.region and self.core.player.region != self.current_zone:
+                    self._load_zone_map(self.core.player.region)
+                    self._play_zone_music(self.current_zone)
+            except Exception:
+                traceback.print_exc()
+        self._last_update_ms = (time.perf_counter() - t0) * 1000.0
+
+        t1 = time.perf_counter()
+        if self.in_play:
+            try:
+                p = self.core.player
+                px = self.map_origin_x + float(p.x)
+                py = self.map_origin_y + float(p.y)
+                self._player_proxy.x = px
+                self._player_proxy.y = py
+                self._player_proxy.cast_shadow = bool(self.settings.get("shadows", False))
+
+                enemies = self._to_proxies(self.core.get_active_enemies(), "enemy_slime_0", 28.0)
+                npcs = self._build_npc_proxies(self.core.get_active_npcs())
+                if self.companion_ai is not None:
+                    self._companion_proxy.x = self.map_origin_x + float(getattr(self.companion_ai, "x", p.x - 32.0))
+                    self._companion_proxy.y = self.map_origin_y + float(getattr(self.companion_ai, "y", p.y + 12.0))
+                    npcs.append(self._companion_proxy)
+                inters = self._to_proxies(self.core.get_active_interactables(), "prop_chest_closed", 26.0)
+
+                self.renderer.render(
+                    cam_x=px,
+                    cam_y=py,
+                    player=self._player_proxy,
+                    enemies=enemies,
+                    npcs=npcs,
+                    interactables=inters,
+                    chests=(),
+                    portals=(),
+                    props=(),
+                )
+                if self.telegraph is not None:
+                    self.telegraph.update(dt)
+            except Exception:
+                traceback.print_exc()
+        self._last_draw_ms = (time.perf_counter() - t1) * 1000.0
+
+        t2 = time.perf_counter()
+        try:
+            if self.in_play:
+                p = self.core.player
+                self.ui.hud.update_stats(
+                    hp=float(p.hp),
+                    max_hp=float(max(1.0, p.max_hp)),
+                    stamina=float(p.stamina),
+                    max_stamina=float(max(1.0, p.max_stamina)),
+                    xp=float(p.xp),
+                    max_xp=float(max(1.0, p.xp_to_next)),
+                    level=int(p.level),
+                    hero_name=p.player_class.value,
+                    gold=int(p.gold),
+                )
+                self._sync_boss_hud(dt)
+            self.ui.tick(
+                dt=dt,
+                fps=self._fps_smooth,
+                update_ms=self._last_update_ms,
+                draw_ms=self._last_draw_ms,
+                ui_ms=self._last_ui_ms,
+            )
+        except Exception:
+            traceback.print_exc()
+        self._last_ui_ms = (time.perf_counter() - t2) * 1000.0
+
+    def _sync_boss_hud(self, dt: float) -> None:
+        boss_id = getattr(self.core, "active_boss_id", None)
+        boss = self.core.get_enemy(boss_id) if boss_id else None
+
+        if boss is not None:
+            b_name = str(getattr(boss, "name", "Boss"))
+            b_hp = float(getattr(boss, "hp", 0.0))
+            b_max = float(max(1.0, getattr(boss, "max_hp", 1.0)))
+            ratio = b_hp / b_max
+            phase = 1 if ratio > 0.66 else (2 if ratio > 0.33 else 3)
+
+            if self.boss_bar is not None:
+                try:
+                    if self._last_boss_id != boss_id:
+                        self.boss_bar.show_boss(b_name, b_max, hp=b_hp, phase=phase, phase_text=f"Phase {phase}")
+                        self._play_sfx("boss_roar")
+                    else:
+                        self.boss_bar.set_hp(b_hp, max_hp=b_max, phase=phase, phase_text=f"Phase {phase}")
+                    self.boss_bar.update(dt)
+                    self.ui.hud.set_boss(None)
+                except Exception:
+                    self.ui.hud.set_boss(name=b_name, hp=b_hp, max_hp=b_max)
+            else:
+                self.ui.hud.set_boss(name=b_name, hp=b_hp, max_hp=b_max)
+
+            # Periodic red ground telegraph ring centered on active boss arena position.
+            if self.telegraph is not None and not self.paused:
+                self._telegraph_cd -= dt
+                if self._telegraph_cd <= 0.0:
+                    self._telegraph_cd = 2.6 if self.difficulty_id == "maniac" else 3.4
+                    try:
+                        p = self.core.player
+                        cx = self.width_center() + (float(getattr(boss, "x", 0.0)) - float(p.x)) * 2.0
+                        cy = self.height_center() - (float(getattr(boss, "y", 0.0)) - float(p.y)) * 2.0
+                        self.telegraph.add_circle(cx, cy, radius=72.0, duration=0.95, tag="boss")
+                    except Exception:
+                        pass
+            self._last_boss_id = boss_id
+        else:
+            if self._last_boss_id is not None:
+                self._last_boss_id = None
+                if self.boss_bar is not None:
+                    try:
+                        self.boss_bar.hide_boss()
+                    except Exception:
+                        pass
+                if self.telegraph is not None:
+                    try:
+                        self.telegraph.clear("boss")
+                    except Exception:
+                        pass
+                self._update_quest_tracker()
+            self.ui.hud.set_boss(None)
+
+    def width_center(self) -> float:
+        return float(self.host.width) * 0.5 if self.host.width else 540.0
+
+    def height_center(self) -> float:
+        return float(self.host.height) * 0.5 if self.host.height else 270.0
+
+
+class MemoriasApp(App):
+    title = "Memorias"
+
+    def build(self) -> FloatLayout:
+        if platform == "android":
+            try:
+                from kivy.core.window import Window
+                Window.fullscreen = "auto"
+            except Exception:
+                pass
+        self._host = FloatLayout()
+        self._host.add_widget(Label(text="Loading Memorias...", font_size="18sp"))
+        self._controller = None
+        return self._host
+
+    def on_start(self) -> None:
+        Clock.schedule_once(self._boot_game, 0.15)
+
+    def _boot_game(self, _dt: float) -> None:
+        try:
+            self._controller = MemoriasGameController(app=self, host=self._host)
+        except Exception:
+            tb = traceback.format_exc()
+            print(tb)
+            try:
+                os.makedirs(self.user_data_dir, exist_ok=True)
+                with open(os.path.join(self.user_data_dir, "crash_log.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(tb)
+            except Exception:
+                pass
+            self._host.clear_widgets()
+            self._host.add_widget(
+                Label(
+                    text=f"Memorias Startup Error:\n{tb[-1200:]}",
+                    font_size="11sp",
+                    halign="left",
+                    valign="top",
+                    text_size=(max(200, self._host.width * 0.92), max(200, self._host.height * 0.92)),
+                )
+            )
+
+    def on_pause(self) -> bool:
+        try:
+            if self._controller is not None:
+                self._controller.auto_save()
+        except Exception:
+            pass
+        return True
+
+    def on_resume(self) -> None:
+        pass
+
+
+if __name__ == "__main__":
+    MemoriasApp().run()
