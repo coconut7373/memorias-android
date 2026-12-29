@@ -1,0 +1,458 @@
+"""Pure-Python game content definitions: classes, bosses, dialogues, quests, and scaling."""
+
+CLASSES = {
+    "knight": {
+        "name": "Knight",
+        "role": "Vanguard",
+        "max_hp": 180,
+        "max_mp": 80,
+        "base_damage": 24,
+        "armor": 14,
+        "move_speed": 215,
+        "attack_range": 72,
+        "description": "Steel-clad defender who breaks lines with shockwaves and shields.",
+        "skills": {
+            "Q": {
+                "name": "Cleave Wave",
+                "damage_mult": 1.65,
+                "cooldown": 4.5,
+                "range": 150,
+                "element": "physical",
+                "aoe": {"shape": "cone", "radius": 150, "angle_deg": 95},
+            },
+            "E": {
+                "name": "Aegis Slam",
+                "damage_mult": 2.25,
+                "cooldown": 8.0,
+                "range": 130,
+                "element": "radiant",
+                "aoe": {"shape": "circle", "radius": 130, "angle_deg": 360},
+            },
+        },
+    },
+    "mage": {
+        "name": "Mage",
+        "role": "Arcanist",
+        "max_hp": 115,
+        "max_mp": 150,
+        "base_damage": 30,
+        "armor": 6,
+        "move_speed": 225,
+        "attack_range": 290,
+        "description": "Master of elemental ruin who controls crowds from afar.",
+        "skills": {
+            "Q": {
+                "name": "Cinder Orb",
+                "damage_mult": 1.9,
+                "cooldown": 3.8,
+                "range": 340,
+                "element": "fire",
+                "aoe": {"shape": "circle", "radius": 95, "angle_deg": 360},
+            },
+            "E": {
+                "name": "Glacial Nova",
+                "damage_mult": 2.5,
+                "cooldown": 9.5,
+                "range": 240,
+                "element": "frost",
+                "aoe": {"shape": "ring", "radius": 175, "angle_deg": 360},
+            },
+        },
+    },
+    "ranger": {
+        "name": "Ranger",
+        "role": "Marksman",
+        "max_hp": 140,
+        "max_mp": 110,
+        "base_damage": 27,
+        "armor": 9,
+        "move_speed": 255,
+        "attack_range": 320,
+        "description": "Swift hunter striking weak points with piercing volleys.",
+        "skills": {
+            "Q": {
+                "name": "Piercing Shot",
+                "damage_mult": 1.75,
+                "cooldown": 3.5,
+                "range": 380,
+                "element": "wind",
+                "aoe": {"shape": "line", "radius": 380, "width": 36},
+            },
+            "E": {
+                "name": "Briar Volley",
+                "damage_mult": 2.15,
+                "cooldown": 8.5,
+                "range": 310,
+                "element": "poison",
+                "aoe": {"shape": "circle", "radius": 140, "angle_deg": 360},
+            },
+        },
+    },
+}
+
+BOSSES = {
+    "highland_miniboss": {
+        "name": "Ironhorn Marauder",
+        "zone": "highland",
+        "is_miniboss": True,
+        "hp": 680,
+        "damage": 26,
+        "speed": 155,
+        "radius": 38,
+        "xp_reward": 240,
+        "gold_reward": 140,
+        "phases": [
+            {
+                "phase": 1,
+                "hp_threshold": 1.0,
+                "attacks": [
+                    {
+                        "id": "horn_charge",
+                        "name": "Horn Charge",
+                        "damage_mult": 1.35,
+                        "cooldown": 5.0,
+                        "telegraph": {"shape": "line", "duration": 0.9, "length": 300, "width": 64},
+                    },
+                    {
+                        "id": "rock_stomp",
+                        "name": "Rock Stomp",
+                        "damage_mult": 1.15,
+                        "cooldown": 6.2,
+                        "telegraph": {"shape": "circle", "duration": 0.85, "radius": 125},
+                    },
+                ],
+            },
+            {
+                "phase": 2,
+                "hp_threshold": 0.45,
+                "attacks": [
+                    {
+                        "id": "crag_cleave",
+                        "name": "Crag Cleave",
+                        "damage_mult": 1.5,
+                        "cooldown": 4.2,
+                        "telegraph": {"shape": "cone", "duration": 0.75, "radius": 180, "angle_deg": 110},
+                    },
+                    {
+                        "id": "boulder_quake",
+                        "name": "Boulder Quake",
+                        "damage_mult": 1.6,
+                        "cooldown": 6.8,
+                        "telegraph": {"shape": "ring", "duration": 1.0, "radius": 210, "inner_radius": 90},
+                    },
+                ],
+            },
+        ],
+    },
+    "mirewood_miniboss": {
+        "name": "Bogstalker Matriarch",
+        "zone": "mirewood",
+        "is_miniboss": True,
+        "hp": 840,
+        "damage": 30,
+        "speed": 140,
+        "radius": 40,
+        "xp_reward": 310,
+        "gold_reward": 185,
+        "phases": [
+            {
+                "phase": 1,
+                "hp_threshold": 1.0,
+                "attacks": [
+                    {
+                        "id": "venom_spit",
+                        "name": "Venom Spit",
+                        "damage_mult": 1.25,
+                        "cooldown": 4.6,
+                        "telegraph": {"shape": "circle", "duration": 0.95, "radius": 110},
+                    },
+                    {
+                        "id": "root_lash",
+                        "name": "Root Lash",
+                        "damage_mult": 1.35,
+                        "cooldown": 5.5,
+                        "telegraph": {"shape": "line", "duration": 0.85, "length": 270, "width": 54},
+                    },
+                ],
+            },
+            {
+                "phase": 2,
+                "hp_threshold": 0.5,
+                "attacks": [
+                    {
+                        "id": "spore_bloom",
+                        "name": "Spore Bloom",
+                        "damage_mult": 1.55,
+                        "cooldown": 5.8,
+                        "telegraph": {"shape": "ring", "duration": 1.1, "radius": 220, "inner_radius": 85},
+                    },
+                    {
+                        "id": "mire_snare",
+                        "name": "Mire Snare",
+                        "damage_mult": 1.4,
+                        "cooldown": 4.8,
+                        "telegraph": {"shape": "cone", "duration": 0.8, "radius": 195, "angle_deg": 120},
+                    },
+                ],
+            },
+        ],
+    },
+    "warden": {
+        "name": "Ashgate Warden",
+        "zone": "citadel_keep",
+        "is_miniboss": False,
+        "hp": 1500,
+        "damage": 38,
+        "speed": 150,
+        "radius": 46,
+        "xp_reward": 620,
+        "gold_reward": 400,
+        "phases": [
+            {
+                "phase": 1,
+                "hp_threshold": 1.0,
+                "attacks": [
+                    {
+                        "id": "halberd_sweep",
+                        "name": "Halberd Sweep",
+                        "damage_mult": 1.35,
+                        "cooldown": 4.2,
+                        "telegraph": {"shape": "cone", "duration": 0.85, "radius": 210, "angle_deg": 135},
+                    },
+                    {
+                        "id": "gate_breaker",
+                        "name": "Gate Breaker",
+                        "damage_mult": 1.65,
+                        "cooldown": 6.0,
+                        "telegraph": {"shape": "line", "duration": 1.0, "length": 360, "width": 76},
+                    },
+                ],
+            },
+            {
+                "phase": 2,
+                "hp_threshold": 0.6,
+                "attacks": [
+                    {
+                        "id": "iron_tempest",
+                        "name": "Iron Tempest",
+                        "damage_mult": 1.5,
+                        "cooldown": 5.2,
+                        "telegraph": {"shape": "circle", "duration": 0.95, "radius": 185},
+                    },
+                    {
+                        "id": "cinder_waves",
+                        "name": "Cinder Waves",
+                        "damage_mult": 1.7,
+                        "cooldown": 6.5,
+                        "telegraph": {"shape": "ring", "duration": 1.1, "radius": 270, "inner_radius": 115},
+                    },
+                ],
+            },
+            {
+                "phase": 3,
+                "hp_threshold": 0.25,
+                "attacks": [
+                    {
+                        "id": "warden_judgment",
+                        "name": "Warden's Judgment",
+                        "damage_mult": 2.0,
+                        "cooldown": 5.5,
+                        "telegraph": {"shape": "cross", "duration": 1.15, "length": 380, "width": 68},
+                    },
+                ],
+            },
+        ],
+    },
+    "hollow_king": {
+        "name": "The Hollow King",
+        "zone": "sanctum",
+        "is_miniboss": False,
+        "hp": 2400,
+        "damage": 46,
+        "speed": 170,
+        "radius": 52,
+        "xp_reward": 1200,
+        "gold_reward": 850,
+        "phases": [
+            {
+                "phase": 1,
+                "hp_threshold": 1.0,
+                "attacks": [
+                    {
+                        "id": "eclipse_slash",
+                        "name": "Eclipse Slash",
+                        "damage_mult": 1.4,
+                        "cooldown": 3.8,
+                        "telegraph": {"shape": "cone", "duration": 0.78, "radius": 240, "angle_deg": 140},
+                    },
+                    {
+                        "id": "void_lance",
+                        "name": "Void Lance",
+                        "damage_mult": 1.75,
+                        "cooldown": 5.0,
+                        "telegraph": {"shape": "line", "duration": 0.85, "length": 440, "width": 66},
+                    },
+                ],
+            },
+            {
+                "phase": 2,
+                "hp_threshold": 0.65,
+                "attacks": [
+                    {
+                        "id": "crown_collapse",
+                        "name": "Crown Collapse",
+                        "damage_mult": 1.85,
+                        "cooldown": 5.8,
+                        "telegraph": {"shape": "ring", "duration": 1.05, "radius": 310, "inner_radius": 120},
+                    },
+                    {
+                        "id": "soul_eruption",
+                        "name": "Soul Eruption",
+                        "damage_mult": 1.65,
+                        "cooldown": 4.9,
+                        "telegraph": {"shape": "circle", "duration": 0.9, "radius": 170},
+                    },
+                ],
+            },
+            {
+                "phase": 3,
+                "hp_threshold": 0.3,
+                "attacks": [
+                    {
+                        "id": "abyssal_cross",
+                        "name": "Abyssal Cross",
+                        "damage_mult": 2.15,
+                        "cooldown": 4.6,
+                        "telegraph": {"shape": "cross", "duration": 1.0, "length": 460, "width": 74},
+                    },
+                    {
+                        "id": "hollow_reckoning",
+                        "name": "Hollow Reckoning",
+                        "damage_mult": 2.35,
+                        "cooldown": 7.0,
+                        "telegraph": {"shape": "circle", "duration": 1.35, "radius": 265},
+                    },
+                ],
+            },
+        ],
+    },
+}
+
+NPC_DIALOGUES = {
+    "ilya": {
+        "speaker": "Ilya",
+        "role": "Shopkeeper",
+        "lines": [
+            "Welcome back to the Citadel stall. Potions, wards, and fresh arrows are ready.",
+            "The roads past Highland grow darker every night—stock up before you march out.",
+            "Bring back coin or relics from the Mirewood and I will give you a fair trade.",
+        ],
+    },
+    "dorn": {
+        "speaker": "Dorn",
+        "role": "Blacksmith",
+        "lines": [
+            "Steel remembers every blow it survives. Hand me your gear and I will wake its edge.",
+            "My forge burns hotter with Highland ore. Upgrading your weapon before the Warden is wise.",
+            "Do not rush the Hollow King with cracked armor. Let me temper it first.",
+        ],
+    },
+    "elder": {
+        "speaker": "Elder",
+        "role": "Citadel Keeper",
+        "lines": [
+            "The Ashgate seal is failing, and whispers of the Hollow King stir beneath the Citadel.",
+            "First clear the Highland pass and defeat the Ironhorn Marauder blocking the watchtower.",
+            "Next reclaim the Mirewood shrine from the Bogstalker Matriarch, then strike the bosses down.",
+        ],
+    },
+    "companion": {
+        "speaker": "Companion",
+        "role": "Ally Scout",
+        "lines": [
+            "Stay sharp—watch the red ground telegraphs and dodge before the heavy strikes land.",
+            "Chain your Q and E skills together whenever the bosses pause between phases.",
+            "I am right behind you. Let us end this curse and bring dawn back to the Citadel.",
+        ],
+    },
+}
+
+QUESTS = [
+    {
+        "id": "q1_citadel_watch",
+        "title": "Echoes in the Citadel",
+        "zone": "citadel",
+        "objective": "Speak with the Elder, Ilya, and Dorn to prepare for the campaign.",
+        "target_type": "talk",
+        "target_id": "elder",
+        "target_count": 1,
+        "reward_gold": 60,
+        "reward_xp": 80,
+        "next_quest": "q2_highland_pass",
+    },
+    {
+        "id": "q2_highland_pass",
+        "title": "Breach of Highland",
+        "zone": "highland",
+        "objective": "Push through the Highland ridge and defeat the Ironhorn Marauder.",
+        "target_type": "kill_boss",
+        "target_id": "highland_miniboss",
+        "target_count": 1,
+        "reward_gold": 180,
+        "reward_xp": 260,
+        "next_quest": "q3_mirewood_shrine",
+    },
+    {
+        "id": "q3_mirewood_shrine",
+        "title": "Roots of Mirewood",
+        "zone": "mirewood",
+        "objective": "Cross the flooded Mirewood and slay the Bogstalker Matriarch.",
+        "target_type": "kill_boss",
+        "target_id": "mirewood_miniboss",
+        "target_count": 1,
+        "reward_gold": 250,
+        "reward_xp": 340,
+        "next_quest": "q4_ashgate_warden",
+    },
+    {
+        "id": "q4_ashgate_warden",
+        "title": "Trial of the Warden",
+        "zone": "citadel_keep",
+        "objective": "Enter the Citadel Keep and overthrow the Ashgate Warden.",
+        "target_type": "kill_boss",
+        "target_id": "warden",
+        "target_count": 1,
+        "reward_gold": 420,
+        "reward_xp": 600,
+        "next_quest": "q5_hollow_king",
+    },
+    {
+        "id": "q5_hollow_king",
+        "title": "Crown of Ashes",
+        "zone": "sanctum",
+        "objective": "Confront The Hollow King in the Sanctum and break the curse.",
+        "target_type": "kill_boss",
+        "target_id": "hollow_king",
+        "target_count": 1,
+        "reward_gold": 900,
+        "reward_xp": 1200,
+        "next_quest": None,
+    },
+]
+
+MANIAC_SCALING = {
+    "normal": {
+        "hp_mult": 1.0,
+        "damage_mult": 1.0,
+        "speed_mult": 1.0,
+        "telegraph_duration_mult": 1.0,
+        "reward_mult": 1.0,
+    },
+    "maniac": {
+        "hp_mult": 1.75,
+        "damage_mult": 1.45,
+        "speed_mult": 1.2,
+        "telegraph_duration_mult": 0.82,
+        "reward_mult": 1.6,
+    },
+}
