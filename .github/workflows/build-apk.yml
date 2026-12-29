@@ -32,6 +32,7 @@ jobs:
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python tools/export_orig_assets.py || true
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python tools/export_orig_maps.py || true
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python tools/export_orig_anim.py || true
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python tools/export_orig_audio.py || true
           
       - name: Install Buildozer and Cython
         run: |
