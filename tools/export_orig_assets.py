@@ -107,8 +107,7 @@ def main() -> int:
         except Exception as exc:
             print(f"[export] skip prop {pk}: {exc}")
 
-    # 4. Export key tiles (saved as tile_<name>.png for direct Mode-B override)
-      # 4. Export key tiles using integer IDs from sprites.py
+    # 4. Export key tiles using integer IDs from sprites.py
     tile_map = {
         "grass": getattr(sp, "T_GRASS", 3),
         "dirt": getattr(sp, "T_DIRT", 6),
@@ -137,3 +136,20 @@ def main() -> int:
         except Exception as exc:
             print(f"[export] skip tile {tk}: {exc}")
 
+    manifest_path = os.path.join(ROOT, "assets", "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2)
+
+    print(
+        f"[export] Done: {len(manifest['sprites'])} actors, "
+        f"{len(manifest['props'])} props, {len(manifest['tiles'])} tiles."
+    )
+    try:
+        pygame.quit()
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
