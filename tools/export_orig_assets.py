@@ -108,10 +108,28 @@ def main() -> int:
             print(f"[export] skip prop {pk}: {exc}")
 
     # 4. Export key tiles (saved as tile_<name>.png for direct Mode-B override)
-    tile_names = ("grass", "dirt", "stone", "wall", "water", "sand", "path")
-    for tk in tile_names:
+      # 4. Export key tiles using integer IDs from sprites.py
+    tile_map = {
+        "grass": getattr(sp, "T_GRASS", 3),
+        "dirt": getattr(sp, "T_DIRT", 6),
+        "stone": getattr(sp, "T_STONE", 8),
+        "wall": getattr(sp, "T_CAVE", 13),
+        "water": getattr(sp, "T_WATER", 1),
+        "sand": getattr(sp, "T_SAND", 12),
+        "path": getattr(sp, "T_ROAD", 7),
+        "deep": getattr(sp, "T_DEEP", 0),
+        "shallow": getattr(sp, "T_SHALLOW", 2),
+        "grass_d": getattr(sp, "T_GRASS_D", 4),
+        "forest": getattr(sp, "T_FOREST", 5),
+        "stone_moss": getattr(sp, "T_STONE_MOSS", 9),
+        "stone_crack": getattr(sp, "T_STONE_CRACK", 10),
+        "wood": getattr(sp, "T_WOOD", 11),
+        "crystal": getattr(sp, "T_CRYSTAL", 14),
+        "void": getattr(sp, "T_VOID", 15),
+    }
+    for tk, tid in tile_map.items():
         try:
-            surf = sp.tile_surface(tk, 0)
+            surf = sp.tile_surface(tid, 0)
             if surf is not None:
                 fname = f"tile_{tk}.png"
                 pygame.image.save(surf, os.path.join(OUT_SPRITES, fname))
@@ -119,20 +137,3 @@ def main() -> int:
         except Exception as exc:
             print(f"[export] skip tile {tk}: {exc}")
 
-    manifest_path = os.path.join(ROOT, "assets", "manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as fh:
-        json.dump(manifest, fh, indent=2)
-
-    print(
-        f"[export] Done: {len(manifest['sprites'])} actors, "
-        f"{len(manifest['props'])} props, {len(manifest['tiles'])} tiles."
-    )
-    try:
-        pygame.quit()
-    except Exception:
-        pass
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
