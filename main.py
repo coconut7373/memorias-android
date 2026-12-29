@@ -1,4 +1,4 @@
-```python
+python
 """Memorias (Kivy OpenGL ES 2 port) — fully wired Android entry point (v1.0.0).
 
 Directly matches the verified APIs in coconut7373/memorias-android:
