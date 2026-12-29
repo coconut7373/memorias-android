@@ -5,6 +5,8 @@ package.domain = org.coconut7373
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,json,ttf,ogg,wav
 source.exclude_dirs = .git,.github,.buildozer,bin,__pycache__,tools
+version = 0.3.0
+
 requirements = python3,kivy==2.3.0
 
 orientation = landscape
@@ -15,7 +17,7 @@ android.api = 34
 android.minapi = 26
 android.ndk = 25b
 android.ndk_api = 26
-android.numeric_version = 10
+android.numeric_version = 11
 android.archs = arm64-v8a
 android.enable_androidx = True
 android.accept_sdk_license = True
