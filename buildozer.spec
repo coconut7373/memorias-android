@@ -4,9 +4,7 @@ package.name = memorias
 package.domain = org.coconut7373
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,json,ttf,ogg,wav
-source.exclude_dirs = .git,.github,.buildozer,bin,__pycache__
-version = 0.2.0
-
+source.exclude_dirs = .git,.github,.buildozer,bin,__pycache__,tools
 requirements = python3,kivy==2.3.0
 
 orientation = landscape
